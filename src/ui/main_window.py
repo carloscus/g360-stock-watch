@@ -1,0 +1,234 @@
+"""Ventana principal de g360-stock-watch (customtkinter, modo oscuro, 900x650).
+
+Header: última actualización, estado, badge de alertas no leídas y botón
+"Marcar todas leídas".
+Tabla de alertas con filas: timestamp, tipo, SKU, descripción, deltas, botón "Leída".
+
+La ventana se inicia oculta (withdraw) cuando se usa el modo bandeja: el tray
+controla la visibilidad con deiconify/withdraw. Cerrar con la X hace withdraw
+(en lugar de destroy) para seguir recibiendo alertas en bandeja.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+from datetime import datetime
+
+import customtkinter as ctk
+
+from src.config import Settings
+from src.database import Database
+from src.scheduler import Scheduler
+from src.ui.config_dialog import ConfigDialog
+from src.ui.history_view import HistoryView
+
+
+class MainWindow(ctk.CTk):
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        scheduler: Scheduler,
+        mostrar_inicio: bool = True,
+    ) -> None:
+        super().__init__()
+
+        self.settings = settings
+        self.db = db
+        self.scheduler = scheduler
+        self.tray = None
+
+        self.title("g360-stock-watch — Monitoreo de Stock CIPSA")
+        self.geometry("900x650")
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
+
+        self._construir_ui()
+        self._refrescar_alertas()
+        self._refrescar_header()
+
+        # Manejo del cierre de ventana (X): withdraw, no destroy.
+        self.protocol("WM_DELETE_WINDOW", self._on_cerrar)
+
+        # Mostrar u ocultar al inicio según el modo de arranque.
+        if not mostrar_inicio:
+            self.withdraw()
+
+    # ── construcción de UI ──────────────────────────────────────────
+
+    def _construir_ui(self) -> None:
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        # Barra de menú
+        from src.ui.menu_bar import MenuBar
+        self.menu = MenuBar(self, self.settings, self.db, self.scheduler)
+        self.config(menu=self.menu)
+
+        # Header (row 0)
+        self.header = ctk.CTkFrame(self, height=70, corner_radius=0)
+        self.header.grid(row=0, column=0, sticky="ew")
+        self.header.grid_propagate(False)
+        self.header.grid_columnconfigure(1, weight=1)
+
+        self.lbl_estado = ctk.CTkLabel(
+            self.header, text="● Iniciando", text_color="#ff8800",
+            font=("Segoe UI", 13, "bold"),
+        )
+        self.lbl_estado.grid(row=0, column=0, padx=16, pady=(16, 2), sticky="w")
+
+        self.btn_todas = ctk.CTkButton(
+            self.header, text="Marcar todas leídas", width=150,
+            command=self._marcar_todas,
+        )
+        self.btn_todas.grid(row=0, column=3, rowspan=2, padx=16, pady=16, sticky="e")
+
+        self.lbl_ultima = ctk.CTkLabel(
+            self.header, text="Última actualización: —", font=("Segoe UI", 12)
+        )
+        self.lbl_ultima.grid(row=1, column=0, padx=16, pady=(0, 16), sticky="w")
+
+        self.badge = ctk.CTkLabel(
+            self.header,
+            text="0 no leídas",
+            width=120,
+            corner_radius=16,
+            fg_color="#2b2b2b",
+            text_color="#ffffff",
+            font=("Segoe UI", 12, "bold"),
+        )
+        self.badge.grid(row=0, column=2, rowspan=2, padx=16, pady=16, sticky="e")
+
+        # Título (row 1)
+        self.lbl_titulo = ctk.CTkLabel(
+            self, text="Alertas de stock", font=("Segoe UI", 16, "bold")
+        )
+        self.lbl_titulo.grid(row=1, column=0, padx=16, pady=(8, 0), sticky="w")
+
+        # Contenedor de tabla (row 2, con weight)
+        self.tabla_container = ctk.CTkScrollableFrame(self, corner_radius=8)
+        self.tabla_container.grid(row=2, column=0, padx=16, pady=(8, 16), sticky="nsew")
+        self.tabla_container.grid_columnconfigure(6, weight=1)
+
+        # Encabezados de columna
+        columnas = [
+            ("Hora", 130),
+            ("Tipo", 150),
+            ("SKU", 80),
+            ("Descripción", 220),
+            ("Origen → Destino", 140),
+            ("Delta O/D", 100),
+            ("Umbral", 70),
+            ("", 60),  # botón Leída
+        ]
+        for i, (texto, ancho) in enumerate(columnas):
+            lbl = ctk.CTkLabel(
+                self.tabla_container,
+                text=texto,
+                font=("Segoe UI", 12, "bold"),
+                anchor="w",
+            )
+            lbl.grid(row=0, column=i, padx=4, pady=(4, 2), sticky="w")
+
+        self.filas_frame = self.tabla_container  # se agregan filas debajo del header
+
+    # ── ciclo de vida ───────────────────────────────────────────────
+
+    def iniciar_scheduler(self) -> None:
+        self.scheduler.iniciar()
+        self.lbl_estado.configure(text="● Activo", text_color="#00cc66")
+        self.after(30_000, self._refrescar_periodico)
+
+    def _refrescar_periodico(self) -> None:
+        self.refrescar()
+        self.after(30_000, self._refrescar_periodico)
+
+    def _on_cerrar(self) -> None:
+        """Clic en la X: withdraw (ocultar), no destruir la ventana."""
+        self.withdraw()
+
+    # ── refrescos ───────────────────────────────────────────────────
+
+    def refrescar(self) -> None:
+        """Refresca header y (si la ventana es visible) la tabla de alertas."""
+        self._refrescar_header()
+        if self.winfo_viewable():
+            self._refrescar_alertas()
+
+    def _refrescar_header(self) -> None:
+        # Estado del scheduler
+        if self.scheduler.ultimo_error:
+            self.lbl_estado.configure(
+                text=f"● Error: {self.scheduler.ultimo_error[:60]}",
+                text_color="#ff4444",
+            )
+        elif self.scheduler.ultimo_exito:
+            self.lbl_estado.configure(text="● Activo", text_color="#00cc66")
+        else:
+            self.lbl_estado.configure(text="● Iniciando", text_color="#ff8800")
+
+        ts = self.db.obtener_ultimo_timestamp()
+        self.lbl_ultima.configure(
+            text=f"Última actualización: {ts}" if ts else "Última actualización: —"
+        )
+
+        no_leidas = self.db.contar_alertas_no_leidas()
+        self.badge.configure(text=f"{no_leidas} no leídas")
+
+    def _refrescar_alertas(self) -> None:
+        # Limpiar filas existentes (salvo encabezado en fila 0)
+        for widget in self.filas_frame.winfo_children():
+            info = widget.grid_info()
+            if int(info.get("row", 0)) > 0:
+                widget.destroy()
+
+        alertas = self.db.obtener_alertas(limit=300)
+        for idx, a in enumerate(alertas, start=1):
+            fila = ctk.CTkFrame(self.filas_frame, corner_radius=6, fg_color="#2b2b2b")
+            fila.grid(row=idx, column=0, columnspan=8, padx=4, pady=2, sticky="ew")
+            fila.grid_columnconfigure(6, weight=1)
+
+            ts = a["timestamp"]
+            try:
+                ts_fmt = datetime.fromisoformat(ts).strftime("%d/%m %H:%M")
+            except ValueError:
+                ts_fmt = ts
+
+            valores = [
+                ts_fmt,
+                a["alert_type"],
+                a["sku"],
+                a["descripcion"],
+                f"{a['almacen_origen']} → {a['almacen_destino']}",
+                f"{a['delta_stock_origen']} / {a['delta_stock_destino']}",
+                str(a["umbral_usado"]),
+            ]
+            for col, val in enumerate(valores):
+                lbl = ctk.CTkLabel(fila, text=val, anchor="w", font=("Segoe UI", 11))
+                lbl.grid(row=0, column=col, padx=4, pady=4, sticky="w")
+
+            btn = ctk.CTkButton(
+                fila,
+                text="Leída",
+                width=60,
+                height=24,
+                command=lambda aid=a["id"]: self._marcar_leida(aid),
+            )
+            btn.grid(row=0, column=7, padx=4, pady=4, sticky="e")
+
+    def _marcar_leida(self, alerta_id: int) -> None:
+        self.db.marcar_alerta_leida(alerta_id)
+        self._refrescar_alertas()
+        self._refrescar_header()
+        if self.tray is not None:
+            self.tray.actualizar_contador()
+
+    def _marcar_todas(self) -> None:
+        self.db.marcar_todas_leidas()
+        self.refrescar()
+        if self.tray is not None:
+            self.tray.actualizar_contador()
+
+    def on_check(self, alertas, sembrado: bool, resumen: dict) -> None:
+        """Callback del scheduler: refresca la UI en el hilo de Tk."""
+        self.after(0, self.refrescar)

@@ -1,0 +1,228 @@
+"""Diálogo de configuración: umbrales, notificaciones, retención e intervalo.
+
+Guarda de forma atómica en `rutas.RUTA_ENV` (archivo .tmp + os.replace),
+preservando comentarios y haciendo match case-insensitive de las claves `S1_`.
+Los valores se aplican al objeto `settings` en memoria; surten efecto en el
+próximo chequeo del scheduler.
+"""
+
+from __future__ import annotations
+
+import os
+import tkinter as tk
+from tkinter import messagebox
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from src.config import Settings
+from src import rutas
+
+
+def validar_valores(settings: Settings, valores: dict) -> str | None:
+    """Devuelve None si los valores son válidos para Settings, o un mensaje de error.
+
+    Construye una instancia tentativa de Settings fusionando los valores actuales
+    con los nuevos y valida mediante pydantic (los campos tienen ge/le etc.).
+    `setattr` en _guardar hace bypass de pydantic, por eso este helper es la
+    única validación real de los umbrales antes de escribir .env.
+    """
+    try:
+        Settings(**{**settings.model_dump(), **valores}, _env_file=None)
+    except ValidationError as exc:
+        return str(exc)
+    return None
+
+
+class ConfigDialog(tk.Toplevel):
+    def __init__(self, parent, settings: Settings) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.title("Configuración — g360-stock-watch")
+        self.geometry("640x620")
+        self.resizable(False, False)
+
+        self._entradas: dict[str, tk.Entry] = {}
+        self._bool_vars: dict[str, tk.BooleanVar] = {}
+        self._tipos: dict[str, str] = {}
+        self._construir_ui()
+        self._cargar_valores()
+
+    def _construir_ui(self) -> None:
+        tk.Label(
+            self, text="Ajustá los umbrales y el intervalo de chequeo.",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(pady=(12, 8))
+
+        frame = tk.Frame(self)
+        frame.pack(padx=16, fill="both", expand=True)
+
+        canvas = tk.Canvas(frame, highlightthickness=0)
+        scrollbar = tk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+        inner = tk.Frame(canvas)
+
+        inner.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        # (etiqueta, clave, tipo, hint)
+        campos = [
+            ("Umbral absoluto INSPECCION→VES (stock mínimo origen)", "umbral_abs_inspeccion_ves", "int", ""),
+            ("Umbral porcentual INSPECCION→VES (fracción del base origen)", "umbral_pct_inspeccion_ves", "float", "0.0 a 1.0"),
+            ("Umbral absoluto APT→VES (stock mínimo origen)", "umbral_abs_apt_ves", "int", ""),
+            ("Umbral porcentual APT→VES (fracción del base origen)", "umbral_pct_apt_ves", "float", "0.0 a 1.0"),
+            ("Correlación mínima", "umbral_correlacion_min", "float", "0.0 a 2.0"),
+            ("Correlación máxima", "umbral_correlacion_max", "float", "0.0 a 2.0"),
+            ("Umbral predespacho alto VES", "umbral_predespacho_ves", "int", ""),
+            ("Umbral predespacho alto INSPECCION", "umbral_predespacho_inspeccion", "int", ""),
+            ("Umbral predespacho alto APT", "umbral_predespacho_apt", "int", ""),
+            ("Intervalo de chequeo (segundos)", "check_interval_seconds", "int", "600=10 min, 300=5 min"),
+            ("Máx. toasts por ciclo", "max_toasts_por_ciclo", "int", "0 = sin toasts"),
+            ("Notificar predespacho alto", "notificar_predespacho_alto", "bool", ""),
+            ("Retención de snapshots (días)", "retencion_dias", "int", "0 = sin purga"),
+        ]
+
+        for i, (etiqueta, clave, tipo, hint) in enumerate(campos):
+            tk.Label(inner, text=etiqueta, anchor="w", justify="left").grid(
+                row=i, column=0, padx=4, pady=5, sticky="w"
+            )
+
+            if tipo == "bool":
+                var = tk.BooleanVar(value=bool(getattr(self.settings, clave)))
+                cb = tk.Checkbutton(inner, text="", variable=var)
+                cb.grid(row=i, column=1, padx=4, pady=5, sticky="e")
+                self._bool_vars[clave] = var
+                self._tipos[clave] = "bool"
+            else:
+                ent = tk.Entry(inner, width=20)
+                ent.grid(row=i, column=1, padx=4, pady=5, sticky="e")
+                self._entradas[clave] = ent
+                self._tipos[clave] = tipo
+
+            if hint:
+                tk.Label(inner, text=hint, fg="#666666", anchor="w").grid(
+                    row=i, column=2, padx=4, pady=5, sticky="w"
+                )
+
+        btn_frame = tk.Frame(self)
+        btn_frame.pack(pady=16)
+        tk.Button(btn_frame, text="Guardar", command=self._guardar, width=12).pack(side="left", padx=6)
+        tk.Button(btn_frame, text="Cancelar", command=self.destroy, width=12).pack(side="left", padx=6)
+
+    def _cargar_valores(self) -> None:
+        for clave, ent in self._entradas.items():
+            valor = getattr(self.settings, clave)
+            ent.delete(0, tk.END)
+            ent.insert(0, str(valor))
+
+    def _guardar(self) -> None:
+        valores: dict[str, object] = {}
+
+        # Entradas numéricas
+        for clave, ent in self._entradas.items():
+            texto = ent.get().strip()
+            if not texto:
+                messagebox.showerror("Error", f"El campo {clave} no puede estar vacío.")
+                return
+            tipo = self._tipos[clave]
+            try:
+                if tipo == "float":
+                    valores[clave] = float(texto)
+                else:
+                    valores[clave] = int(texto)
+            except ValueError:
+                messagebox.showerror("Error", f"Valor inválido en {clave}: {texto}")
+                return
+
+        # Checkboxes booleanos
+        for clave, var in self._bool_vars.items():
+            valores[clave] = bool(var.get())
+
+        # Validaciones de rango
+        pct_claves = ("umbral_pct_inspeccion_ves", "umbral_pct_apt_ves")
+        for clave in pct_claves:
+            if clave in valores and not (0.0 <= valores[clave] <= 1.0):
+                messagebox.showerror(
+                    "Error", f"El porcentaje de {clave} debe estar entre 0 y 1."
+                )
+                return
+
+        if (
+            "umbral_correlacion_min" in valores
+            and "umbral_correlacion_max" in valores
+            and valores["umbral_correlacion_min"] > valores["umbral_correlacion_max"]
+        ):
+            messagebox.showerror(
+                "Error", "La correlación mínima no puede ser mayor que la máxima."
+            )
+            return
+
+        if "check_interval_seconds" in valores and valores["check_interval_seconds"] < 1:
+            messagebox.showerror("Error", "El intervalo debe ser >= 1 segundo.")
+            return
+
+        if "max_toasts_por_ciclo" in valores and valores["max_toasts_por_ciclo"] < 0:
+            messagebox.showerror("Error", "max_toasts_por_ciclo debe ser >= 0.")
+            return
+
+        if "retencion_dias" in valores and valores["retencion_dias"] < 0:
+            messagebox.showerror("Error", "retencion_dias debe ser >= 0.")
+            return
+
+        # Validación global vía pydantic (captura umbrales >= 0, dedupe, etc.).
+        # setattr en el siguiente paso hace bypass de pydantic, por eso validamos
+        # antes de escribir .env.
+        error = validar_valores(self.settings, valores)
+        if error is not None:
+            messagebox.showerror("Error de validación", error)
+            return
+
+        # Escribir .env atómicamente
+        self._escribir_env(valores)
+
+        # Actualizar settings en memoria
+        for clave, valor in valores.items():
+            setattr(self.settings, clave, valor)
+
+        messagebox.showinfo(
+            "Guardado",
+            "Configuración guardada en .env. Se aplica en el próximo chequeo.",
+        )
+        self.destroy()
+
+    def _escribir_env(self, valores: dict[str, object]) -> None:
+        """Escribe .env de forma atómica (tmp + os.replace), preservando comentarios."""
+        ruta = rutas.RUTA_ENV
+        lineas: list[str] = []
+        if ruta.exists():
+            lineas = ruta.read_text(encoding="utf-8").splitlines()
+
+        nuevas: list[str] = []
+        for clave, valor in valores.items():
+            clave_env = f"S1_{clave.upper()}"
+            if isinstance(valor, bool):
+                linea = f"{clave_env}={'true' if valor else 'false'}"
+            else:
+                linea = f"{clave_env}={valor}"
+            reemplazada = False
+            for i, linea_actual in enumerate(lineas):
+                if linea_actual.strip().upper().startswith(clave_env + "="):
+                    lineas[i] = linea
+                    reemplazada = True
+                    break
+            if not reemplazada:
+                nuevas.append(linea)
+
+        if nuevas:
+            lineas.extend(nuevas)
+
+        contenido = "\n".join(lineas) + "\n"
+        tmp = ruta.with_suffix(".tmp")
+        tmp.write_text(contenido, encoding="utf-8")
+        os.replace(tmp, ruta)

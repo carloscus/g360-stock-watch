@@ -1,0 +1,131 @@
+"""Modelos de dominio (dataclasses) de g360-stock-watch."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+
+@dataclass
+class StockItem:
+    """Un ítem de stock de un SKU en un almacén, parseado del XLS."""
+
+    sku: str
+    almacen: str
+    stock: int
+    predespacho: int
+    disponible: int
+    descripcion: str = ""
+    um: str = ""
+    linea: str = ""
+    grupo: str = ""
+    tipo: str = ""
+    familia: str = ""
+
+    @property
+    def clave(self) -> tuple[str, str]:
+        """Clave única (sku, almacen) usada como PK en snapshots/baselines."""
+        return (self.sku, self.almacen)
+
+
+@dataclass
+class Snapshot:
+    """Captura completa de stock en un momento dado."""
+
+    timestamp: datetime
+    stock_items: list[StockItem] = field(default_factory=list)
+
+
+@dataclass
+class Alert:
+    """Alerta detectada por el comparator."""
+
+    id: int | None = None
+    timestamp: datetime | None = None
+    alert_type: str = ""
+    sku: str = ""
+    descripcion: str = ""
+    almacen_origen: str = ""
+    almacen_destino: str = ""
+    delta_stock_origen: int = 0
+    delta_stock_destino: int = 0
+    predespacho_valor: int = 0
+    stock_actual: int = 0
+    umbral_usado: float = 0.0
+    leida: bool = False
+
+
+@dataclass
+class WatchPair:
+    """Par origen→destino vigilado para detección de transferencia.
+
+    Umbrales híbridos (absoluto + porcentual):
+    - salida significativa  = (delta_o >= umbral_abs_origen)
+                             AND (delta_o >= umbral_pct_origen * stock_base_o)
+    - entrada significativa = (delta_d >= umbral_abs_destino)
+                             AND (delta_d >= umbral_pct_destino * stock_base_d)
+    - correlación OK        = ratio_min <= delta_d/delta_o <= ratio_max
+    """
+
+    origen: str
+    destino: str
+    nombre_origen: str
+    nombre_destino: str
+    alerta_tipo: str
+    descripcion: str
+
+    # Umbral absoluto del origen (stock mínimo que debe salir).
+    umbral_abs_origen: int = 30
+    # Umbral porcentual del origen (fracción del stock base que debe salir).
+    umbral_pct_origen: float = 0.15
+
+    # Umbral absoluto del destino (stock mínimo que debe entrar).
+    umbral_abs_destino: int = 30
+    # Umbral porcentual del destino (fracción del stock base destino que debe entrar).
+    umbral_pct_destino: float = 0.15
+
+    # Límites del ratio de correlación destino/origen.
+    correlacion_min: float = 0.7
+    correlacion_max: float = 1.3
+
+
+# Pares vigilados por defecto: INSPECCION(121) → VES y APT(40) → VES.
+# Los umbrales se leen de Settings (pydantic) y se inyectan al construir
+# los pares desde la configuración efectiva.
+WATCH_PAIRS: list[WatchPair] = [
+    WatchPair(
+        origen="121",
+        destino="VES",
+        nombre_origen="INSPECCION",
+        nombre_destino="VES",
+        alerta_tipo="TRANSFERENCIA_INSPECCION_VES",
+        descripcion="Transferencia detectada: INSPECCION(121) → VES",
+        umbral_abs_origen=30,
+        umbral_pct_origen=0.15,
+        umbral_abs_destino=30,
+        umbral_pct_destino=0.15,
+        correlacion_min=0.7,
+        correlacion_max=1.3,
+    ),
+    WatchPair(
+        origen="40",
+        destino="VES",
+        nombre_origen="APT",
+        nombre_destino="VES",
+        alerta_tipo="TRANSFERENCIA_APT_VES",
+        descripcion="Transferencia detectada: APT(40) → VES",
+        umbral_abs_origen=100,
+        umbral_pct_origen=0.20,
+        umbral_abs_destino=100,
+        umbral_pct_destino=0.20,
+        correlacion_min=0.7,
+        correlacion_max=1.3,
+    ),
+]
+
+# Almacenes con umbral de predespacho alto.
+UMBRALES_PREDESPACHO: dict[str, int] = {
+    "VES": 150,
+    "121": 100,
+    "40": 200,
+}

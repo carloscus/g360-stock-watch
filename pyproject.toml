@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "g360-stock-watch"
+version = "2.0.0"
+description = "App desktop para monitoreo de stock CIPSA con deteccion de transferencias y alertas predespacho. Sistema de bandeja con umbrales híbridos."
+requires-python = ">=3.10"
+dependencies = [
+    "customtkinter>=5.2.0",
+    "httpx>=0.27.0",
+    "openpyxl>=3.1.0",
+    "xlrd>=2.0.1",
+    "pydantic-settings>=2.3.0",
+    "plyer>=2.1.0",
+    "beautifulsoup4>=4.12.0",
+    "pystray>=0.19.0",
+    "Pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
