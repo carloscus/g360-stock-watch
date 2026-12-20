@@ -117,7 +117,7 @@ class MainWindow(ctk.CTk):
             ("SKU", 80),
             ("Descripción", 220),
             ("Origen → Destino", 140),
-            ("Delta O/D", 100),
+            ("Δ Disponible O/D", 130),
             ("Umbral", 70),
             ("", 60),  # botón Leída
         ]

@@ -8,8 +8,9 @@ baseline y detecta:
 - **Transferencias reales**: INSPECCION(121) → VES y APT(40) → VES, con
   **umbrales híbridos** (absoluto + porcentual) y correlación de ratio
   0.7–1.3 entre origen y destino.
-- **Alertas predespacho**: stock alto en VES/INSPECCION/APT, y predespacho >
-  stock (riesgo de quiebre).
+- **Alertas predespacho**: stock alto en VES/APT (y cruce predespacho >
+  disponible). En INSPECCION(121) `predespacho` no es campo valido: no genera
+  PREDESPACHO_ALTO ni QUIEBRE (supresión derivada de `CAMPOS_VALIDOS_POR_ALMACEN`).
 
 Histórico completo en SQLite. **App de bandeja del sistema** (system tray)
 con ventana de alertas a demanda, badge de no leídas y cierre ordenado.
@@ -129,20 +130,50 @@ Cerrar la ventana (X) la oculta (withdraw), no la cierra. La app sigue en bandej
   acumulado contra baseline (umbrales híbridos absoluto + porcentual,
   correlación 0.7–1.3). Un movimiento persistente no se re-alerta; uno nuevo sí.
 - **Predespacho alto**: solo en cruce (predespacho supera umbral y antes no).
+  Solo aplica a almacenes donde `predespacho` es campo valido (VES/40 y
+  desconocidos); en 121 se suprime aunque exista umbral.
   Por defecto **no genera toast** (solo tabla y badge); configurable con
   `S1_NOTIFICAR_PREDESPACHO_ALTO=true`.
-- **Quiebre** (predespacho > stock): solo en cruce; genera toast + sonido.
+- **Quiebre** (predespacho > disponible): solo en cruce; `stock_actual` de la
+  alerta es el disponible actual; genera toast + sonido. En 121 se suprime.
 - **Cap de toasts**: `S1_MAX_TOASTS_POR_CICLO` limita los toasts por ciclo; si
   se supera, se envía un resumen "N alertas más". Sonido una sola vez por ciclo.
 - **Retención de snapshots**: `S1_RETENCION_DIAS` purga snapshots antiguos
   (siempre conserva el último; 0 = sin purga).
-- `disponible`: se lee de la columna DISPONIBLE del XLS; fallback
-  `max(0, stock - predespacho)`.
+- `disponible`: se lee de la columna DISPONIBLE del XLS. En 121 es obligatorio:
+  si falta/no es numerico para un SKU, se omite ese sku del ciclo (warning) y
+  no se persiste su snapshot; si reaparece con prev=0 puede disparar cruce
+  (contrato existente). En VES/40 y desconocidos aplica fallback
+  `max(0, stock - predespacho)` cuando falta.
+- `stock`: referencia cruda persistida; **no es campo valido** en 121/VES/40 y
+  no participa en senales. `stock_actual` en alertas = disponible en todos los
+  tipos de alerta. Umbrales absolutos/porcentuales de transferencia se evalúan
+  sobre base `disponible`.
+- `S1_UMBRAL_PREDESPACHO_INSPECCION` (config/Control de configuración): **sin
+  efecto** en 121. La supresión de predespacho/quiebre en 121 deriva de
+  `CAMPOS_VALIDOS_POR_ALMACEN`, no de una segunda lista de almacenes.
 - **Logging**: `data/app.log` (app) y `data/notificaciones.log` (una línea por
   alerta notificada).
 - **Instancia única**: mutex (Windows) / lockfile (no-Windows) para evitar
   múltiples procesos. **Autostart**: registro `HKCU\...\Run` con `wscript.exe`
   ejecutando `start.vbs` (arranque silencioso).
+
+### Campos validos por almacen
+
+| Almacén | Campos validos | Señal sobre `disponible` | `stock` |
+|---|---|---|---|
+| `121` (INSPECCION) | `disponible` | Única fuente de verdad para transferencias y alertas. Si falta/no es numerico para un SKU: warning, se omite ese sku del ciclo y no se persiste su snapshot. | Referencia cruda persistida, no valida, no se muestra |
+| `VES` | `disponible`, `predespacho` | `disponible` con fallback `max(0, stock - predespacho)` | Referencia cruda persistida, no valida |
+| `40` (APT) | `disponible`, `predespacho` | Igual a VES | Referencia cruda persistida, no valida |
+| Desconocido | `stock`, `predespacho`, `disponible` | Comportamiento historico | Campo valido (legado) |
+
+- `stock_actual` en alertas = **disponible actual** en todos los tipos de alerta.
+- Umbrales absolutos/porcentuales de transferencia se evalúan sobre base `disponible`.
+- `PREDESPACHO_ALTO`/`QUIEBRE`: cruce sobre `disponible`; se suprimen en 121 aunque se inyecte umbral (deriva de `CAMPOS_VALIDOS_POR_ALMACEN`, no de una segunda lista).
+- `S1_UMBRAL_PREDESPACHO_INSPECCION`: se lee pero no tiene efecto (121 no usa predespacho).
+- Consecuencia de omitir un 121 sin `disponible`: warning + no persiste ese ciclo; si hay reset mientras esta omitido pierde su baseline (delta_cum vs 0 al volver); si reaparece con prev=0 puede disparar cruce (contrato existente).
+- Despliegue sobre datos historicos: los snapshots/baselines previos de 121 traen `disponible` fabricado con el fallback viejo (`max(0, stock - pred)`). El primer ciclo post-cambio compara `disponible` real vs fabricado, lo que puede disparar una `TRANSFERENCIA` espuria y sesgar `delta_cum` hasta re-sembrar. **Recomendación: ejecutar "Resetear baseline" tras desplegar** para re-siembre con valores reales.
+- `alerts.stock_actual`: filas historicas guardan el `stock` de esa fecha; filas nuevas guardan el `disponible` actual. La UI ahora rotula ese campo como "Disponible".
 
 ## Variables de entorno (prefijo `S1_`)
 
@@ -160,7 +191,7 @@ Copiá `.env.example` a `.env` y ajustá:
 | `S1_UMBRAL_CORRELACION_MIN` | 0.7 | Ratio mínimo correlación |
 | `S1_UMBRAL_CORRELACION_MAX` | 1.3 | Ratio máximo correlación |
 | `S1_UMBRAL_PREDESPACHO_VES` | 150 | Predespacho alto en VES |
-| `S1_UMBRAL_PREDESPACHO_INSPECCION` | 100 | Predespacho alto en INSPECCION |
+| `S1_UMBRAL_PREDESPACHO_INSPECCION` | 100 | Predespacho alto en INSPECCION (**sin efecto** en 121: `predespacho` no es campo valido ahí) |
 | `S1_UMBRAL_PREDESPACHO_APT` | 200 | Predespacho alto en APT |
 | `S1_CHECK_INTERVAL_SECONDS` | 600 | Intervalo de chequeo (segundos; 600 = 10 min, 300 = 5 min) |
 | `S1_NOTIFICAR_PREDESPACHO_ALTO` | false | ¿Toast para predespacho alto? |

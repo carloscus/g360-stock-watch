@@ -1,8 +1,8 @@
 """Vista de movimientos significativos (transferencias) para g360-stock-watch.
 
 Toplevel con Treeview de movimientos filtrados por periodo (24h / 7d / todo).
-Consume `src.services.consultas.obtener_movimientos`. No se instancia en tests;
-solo compila/importa.
+Consume `src.services.consultas.obtener_movimientos`; las columnas se reconfiguran
+según los orígenes de las filas (smoke test en tests/test_campos_validos_api.py).
 """
 
 from __future__ import annotations
@@ -52,30 +52,13 @@ class MovimientosView(tk.Toplevel):
         self.lbl_periodo = tk.Label(top, text="Últimas 24 horas", anchor="e")
         self.lbl_periodo.grid(row=0, column=3, padx=(8, 0), sticky="e")
 
-        # Tabla
-        columnas = (
-            "hora", "sku", "descripcion", "origen_destino",
-            "delta_o", "delta_d", "ratio", "predespacho",
-        )
+        # Tabla: columnas base (sin predespacho). Se reconfigura en _cargar
+        # según los origenes de las filas obtenidas.
+        columnas = consultas.columnas_movimientos([])
         self.tree = ttk.Treeview(self, columns=columnas, show="headings")
-        encabezados = {
-            "hora": "Hora",
-            "sku": "SKU",
-            "descripcion": "Descripción",
-            "origen_destino": "Origen → Destino",
-            "delta_o": "Δ Origen",
-            "delta_d": "Δ Destino",
-            "ratio": "Ratio",
-            "predespacho": "Predespacho",
-        }
-        anchos = {
-            "hora": 130, "sku": 80, "descripcion": 240,
-            "origen_destino": 160, "delta_o": 100, "delta_d": 100,
-            "ratio": 80, "predespacho": 100,
-        }
-        for col in columnas:
-            self.tree.heading(col, text=encabezados[col])
-            self.tree.column(col, width=anchos[col], anchor="w")
+        self._encabezados = consultas.ENCABEZADOS_MOVIMIENTOS
+        self._anchos = consultas.ANCHOS_MOVIMIENTOS
+        self._aplicar_columnas(columnas)
 
         self.tree.grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
@@ -86,6 +69,13 @@ class MovimientosView(tk.Toplevel):
         # Label de vacío (se muestra/oculta)
         self.lbl_vacio = tk.Label(self, text="", fg="#aaaaaa", bg="#2b2b2b")
         self.lbl_vacio.grid(row=3, column=0, columnspan=2, pady=4)
+
+    def _aplicar_columnas(self, columnas: tuple[str, ...]) -> None:
+        """Configura encabezados y anchos del tree a partir de los ids de columna."""
+        self.tree["columns"] = columnas
+        for col in columnas:
+            self.tree.heading(col, text=self._encabezados[col])
+            self.tree.column(col, width=self._anchos[col], anchor="w")
 
     def _aplicar_estilo(self) -> None:
         estilo = ttk.Style(self)
@@ -110,8 +100,15 @@ class MovimientosView(tk.Toplevel):
         estilo.map("Treeview", background=[("selected", "#0078d7")])
 
     def _cargar(self) -> None:
+        from datetime import datetime
+
         periodo = self.combo_periodo.get()
         filas = consultas.obtener_movimientos(self.db, periodo=periodo, limit=2000)
+
+        # Columnas dinamicas segun los origenes de las filas (predespacho solo
+        # si alguno de los origenes lo tiene como campo valido).
+        origenes = {f.get("origen", "") for f in filas}
+        self._aplicar_columnas(consultas.columnas_movimientos(origenes))
 
         for item in self.tree.get_children():
             self.tree.delete(item)
@@ -121,24 +118,33 @@ class MovimientosView(tk.Toplevel):
             for f in filas:
                 ts = f.get("timestamp", "")
                 try:
-                    from datetime import datetime
-
                     ts_fmt = datetime.fromisoformat(ts).strftime("%d/%m %H:%M")
                 except ValueError:
                     ts_fmt = ts
-                self.tree.insert(
-                    "", "end",
-                    values=(
-                        ts_fmt,
-                        f.get("sku", ""),
-                        f.get("descripcion", ""),
-                        f"{f.get('origen', '')} → {f.get('destino', '')}",
-                        f.get("delta_o", 0),
-                        f.get("delta_d", 0),
-                        f.get("ratio", 0),
-                        f.get("predespacho", 0),
-                    ),
-                )
+                valores = []
+                for col in self.tree["columns"]:
+                    if col == "hora":
+                        valores.append(ts_fmt)
+                    elif col == "sku":
+                        valores.append(f.get("sku", ""))
+                    elif col == "descripcion":
+                        valores.append(f.get("descripcion", ""))
+                    elif col == "origen_destino":
+                        valores.append(
+                            f"{f.get('origen', '')} → {f.get('destino', '')}"
+                        )
+                    elif col == "delta_o":
+                        valores.append(f.get("delta_o", 0))
+                    elif col == "delta_d":
+                        valores.append(f.get("delta_d", 0))
+                    elif col == "ratio":
+                        valores.append(f.get("ratio", 0))
+                    elif col == "predespacho":
+                        # Si la columna esta, la fila la trae; si no, "" (nunca 0 inventado).
+                        valores.append(f.get("predespacho", ""))
+                    else:
+                        valores.append(f.get(col, ""))
+                self.tree.insert("", "end", values=tuple(valores))
         else:
             self.lbl_vacio.configure(text=f"Sin movimientos en el período ({periodo}).")
             self.lbl_vacio.grid()

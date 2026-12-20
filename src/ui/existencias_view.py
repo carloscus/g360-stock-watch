@@ -49,21 +49,12 @@ class ExistenciasView(tk.Toplevel):
         btn_actualizar = tk.Button(top, text="Actualizar", command=self._cargar)
         btn_actualizar.grid(row=0, column=5, padx=(6, 0))
 
-        # Tabla
-        columnas = ("sku", "descripcion", "um", "stock", "predespacho", "disponible")
+        # Tabla: columnas dinamicas desde consultas.columnas_existencias.
+        columnas = consultas.columnas_existencias(self.settings.almacen_vista_defecto)
+        self._columnas = columnas
         self.tree = ttk.Treeview(self, columns=columnas, show="headings")
-        encabezados = {
-            "sku": "SKU",
-            "descripcion": "Descripción",
-            "um": "UM",
-            "stock": "Stock",
-            "predespacho": "Predespacho",
-            "disponible": "Disponible",
-        }
-        anchos = {
-            "sku": 100, "descripcion": 300, "um": 60,
-            "stock": 80, "predespacho": 100, "disponible": 100,
-        }
+        encabezados = consultas.ENCABEZADOS_EXISTENCIAS
+        anchos = consultas.ANCHOS_EXISTENCIAS
         for col in columnas:
             self.tree.heading(col, text=encabezados[col])
             self.tree.column(col, width=anchos[col], anchor="w")
@@ -116,14 +107,7 @@ class ExistenciasView(tk.Toplevel):
             for f in filas:
                 self.tree.insert(
                     "", "end",
-                    values=(
-                        f.get("sku", ""),
-                        f.get("descripcion", ""),
-                        f.get("um", ""),
-                        f.get("stock", 0),
-                        f.get("predespacho", 0),
-                        f.get("disponible", 0),
-                    ),
+                    values=tuple(f.get(c, "") for c in self._columnas),
                 )
         else:
             self.lbl_vacio.configure(

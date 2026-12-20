@@ -16,6 +16,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from src.services.xls_fallback import leer_xls
+from src.models import campo_valido
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +249,9 @@ def parsear_stock_desde_xls(ruta: str) -> dict[str, dict[str, dict]]:
                     )
 
     ancho = columnas.ancho_minimo
+    # 121: si un SKU tiene ALGUNA fila sin DISPONIBLE numerico real, queda
+    # incompleto y al final se le quita la clave "disponible" (nunca 0 fabricado).
+    incompletos_121: set[tuple[str, str]] = set()
     for fila in filas[columnas.fila_datos :]:
         if len(fila) < ancho:
             continue
@@ -294,11 +298,14 @@ def parsear_stock_desde_xls(ruta: str) -> dict[str, dict[str, dict]]:
             continue
 
         almacen_datos = resultado.setdefault(almacen, {})
+        # Para 121 (no campo valido "predespacho") no se fabrica disponible:
+        # no se inicializa la clave; solo aparece si hay valores reales numericos
+        # en la columna DISPONIBLE. VES/40 y desconocidos conservan el fallback.
+        permite_fallback_disponible = campo_valido(almacen, "predespacho")
         if ultimo_sku not in almacen_datos:
-            almacen_datos[ultimo_sku] = {
+            inicial = {
                 "stock": 0,
                 "predespacho": 0,
-                "disponible": 0,
                 "descripcion": ultima_desc,
                 "um": um_actual,
                 "linea": linea_actual,
@@ -306,31 +313,76 @@ def parsear_stock_desde_xls(ruta: str) -> dict[str, dict[str, dict]]:
                 "tipo": tipo_actual,
                 "familia": familia_actual,
             }
+            if permite_fallback_disponible:
+                inicial["disponible"] = 0
+            almacen_datos[ultimo_sku] = inicial
         almacen_datos[ultimo_sku]["stock"] += stock
         almacen_datos[ultimo_sku]["predespacho"] += predespacho
 
-        # Disponible: si la columna existe y la celda no está vacía, usar su valor;
-        # si está vacía, fallback de la fila: max(0, stock - predespacho).
-        # Al acumular (múltiples filas del mismo SKU/almacén) se suma el disponible
-        # cuando la columna existe; si no existe, se recalcula al final tras acumular.
+        tiene_dato_disponible_real = False
         if columnas.disponible is not None:
-            raw_disp = str(fila[columnas.disponible] or "").strip() if columnas.disponible < len(fila) else ""
+            raw_disp = (
+                str(fila[columnas.disponible] or "").strip()
+                if columnas.disponible < len(fila)
+                else ""
+            )
             if raw_disp:
                 try:
                     disponible_fila = int(float(raw_disp.replace(",", "")))
+                    tiene_dato_disponible_real = True
                 except (ValueError, TypeError, AttributeError):
-                    disponible_fila = max(0, stock - predespacho)
+                    # Celda no numerica.
+                    if permite_fallback_disponible:
+                        # VES/40/desconocidos: fallback de la fila.
+                        disponible_fila = max(0, stock - predespacho)
+                        tiene_dato_disponible_real = True
+                    else:
+                        # 121: celda invalida -> SKU incompleto.
+                        disponible_fila = 0
+                        incompletos_121.add((almacen, ultimo_sku))
             else:
-                disponible_fila = max(0, stock - predespacho)
-            almacen_datos[ultimo_sku]["disponible"] += disponible_fila
+                # Celda vacia.
+                if permite_fallback_disponible:
+                    # VES/40/desconocidos: fallback de la fila.
+                    disponible_fila = max(0, stock - predespacho)
+                    tiene_dato_disponible_real = True
+                else:
+                    # 121: celda vacia -> SKU incompleto.
+                    disponible_fila = 0
+                    incompletos_121.add((almacen, ultimo_sku))
+
+            if permite_fallback_disponible:
+                almacen_datos[ultimo_sku]["disponible"] += disponible_fila
+            elif tiene_dato_disponible_real:
+                # 121 con valor real numerico en la columna: acumular.
+                almacen_datos[ultimo_sku]["disponible"] = (
+                    almacen_datos[ultimo_sku].get("disponible", 0) + disponible_fila
+                )
         else:
-            # Columna ausente: se recalcula tras acumular stock/pred.
-            almacen_datos[ultimo_sku]["disponible"] = max(
-                0, almacen_datos[ultimo_sku]["stock"] - almacen_datos[ultimo_sku]["predespacho"]
-            )
+            # Columna ausente: para VES/40/desconocidos se recalcula tras acumular;
+            # para 121 no se fabrica disponible (SKU incompleto).
+            if permite_fallback_disponible:
+                almacen_datos[ultimo_sku]["disponible"] = max(
+                    0,
+                    almacen_datos[ultimo_sku]["stock"]
+                    - almacen_datos[ultimo_sku]["predespacho"],
+                )
+            else:
+                incompletos_121.add((almacen, ultimo_sku))
 
         if um_actual and not almacen_datos[ultimo_sku].get("um"):
             almacen_datos[ultimo_sku]["um"] = um_actual
+
+    # 121: SKUs con alguna fila sin DISPONIBLE numerico real quedan sin la clave.
+    for almacen, sku in incompletos_121:
+        sku_datos = resultado.get(almacen, {}).get(sku)
+        if sku_datos is not None:
+            sku_datos.pop("disponible", None)
+            logger.warning(
+                "SKU %s en almacen %s sin DISPONIBLE completo; se omite la clave 'disponible'",
+                sku,
+                almacen,
+            )
 
     return resultado
 

@@ -23,7 +23,7 @@ def _item(sku, almacen, stock, predespacho, descripcion="ITEM") -> StockItem:
 
 
 def _prev(items):
-    return {(i.sku, i.almacen): {"stock": i.stock, "predespacho": i.predespacho} for i in items}
+    return {(i.sku, i.almacen): {"stock": i.stock, "predespacho": i.predespacho, "disponible": i.disponible} for i in items}
 
 
 def test_sin_prev_no_alerta(tmp_path):
@@ -36,8 +36,8 @@ def test_sin_prev_no_alerta(tmp_path):
     ], ahora)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 150, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 150, "predespacho": 0, "disponible": 150, "descripcion": "ITEM"},
     }
 
     assert detectar(db, stock_actual, None) == []
@@ -56,8 +56,8 @@ def test_detecta_transferencia_inspeccion_ves(tmp_path):
     prev = _prev(baseline_items)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 150, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 150, "predespacho": 0, "disponible": 150, "descripcion": "ITEM"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -81,8 +81,8 @@ def test_no_detecta_transferencia_sin_correlacion(tmp_path):
 
     # Origen bajó mucho pero destino no subió (ratio bajo)
     stock_actual = {
-        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 55, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "disponible": 50, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 55, "predespacho": 0, "disponible": 55, "descripcion": "ITEM"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -101,8 +101,8 @@ def test_no_detecta_transferencia_umbral_origen_bajo(tmp_path):
     prev = _prev(baseline_items)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 5, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 60, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 5, "predespacho": 0, "disponible": 5, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 60, "predespacho": 0, "disponible": 60, "descripcion": "ITEM"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -116,9 +116,9 @@ def test_detecta_predespacho_alto_ves(tmp_path):
         _item("SKU002", "VES", 200, 0),
     ], ahora)
     stock_actual = {
-        ("SKU002", "VES"): {"stock": 200, "predespacho": 300, "descripcion": "ITEM"},
+        ("SKU002", "VES"): {"stock": 200, "predespacho": 300, "disponible": 200, "descripcion": "ITEM"},
     }
-    prev = {("SKU002", "VES"): {"stock": 200, "predespacho": 0}}
+    prev = {("SKU002", "VES"): {"stock": 200, "predespacho": 0, "disponible": 200}}
     alertas = detectar(db, stock_actual, prev)
     alto = [a for a in alertas if a.alert_type == "PREDESPACHO_ALTO"]
     assert len(alto) == 1
@@ -133,9 +133,9 @@ def test_detecta_predespacho_alto_apt(tmp_path):
         _item("SKU003", "40", 100, 0),
     ], ahora)
     stock_actual = {
-        ("SKU003", "40"): {"stock": 100, "predespacho": 250, "descripcion": "ITEM"},
+        ("SKU003", "40"): {"stock": 100, "predespacho": 250, "disponible": 100, "descripcion": "ITEM"},
     }
-    prev = {("SKU003", "40"): {"stock": 100, "predespacho": 0}}
+    prev = {("SKU003", "40"): {"stock": 100, "predespacho": 0, "disponible": 100}}
     alertas = detectar(db, stock_actual, prev)
     alto = [a for a in alertas if a.alert_type == "PREDESPACHO_ALTO"]
     assert len(alto) == 1
@@ -150,9 +150,9 @@ def test_detecta_predespacho_quebrestock(tmp_path):
     ], ahora)
     # Predespacho (50) > stock (10) → riesgo quiebre
     stock_actual = {
-        ("SKU004", "VES"): {"stock": 10, "predespacho": 50, "descripcion": "ITEM"},
+        ("SKU004", "VES"): {"stock": 10, "predespacho": 50, "disponible": 10, "descripcion": "ITEM"},
     }
-    prev = {("SKU004", "VES"): {"stock": 10, "predespacho": 0}}
+    prev = {("SKU004", "VES"): {"stock": 10, "predespacho": 0, "disponible": 10}}
     alertas = detectar(db, stock_actual, prev)
     quiebre = [a for a in alertas if a.alert_type == "PRED_DESPACHO_QUEBRE"]
     assert len(quiebre) == 1
@@ -170,8 +170,8 @@ def test_no_duplica_alerta_en_ventana(tmp_path):
     db.guardar_baseline(baseline_items, ahora)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 150, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 150, "predespacho": 0, "disponible": 150, "descripcion": "ITEM"},
     }
     prev = _prev(baseline_items)
 
@@ -228,8 +228,8 @@ def test_movimiento_persistente_no_realerta(tmp_path):
     prev = _prev(baseline_items)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 150, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 150, "predespacho": 0, "disponible": 150, "descripcion": "ITEM"},
     }
 
     # Primera detección: 1 alerta.
@@ -260,8 +260,8 @@ def test_movimiento_nuevo_encima_alerta(tmp_path):
 
     # curr: origen bajó de 100 a 50 (delta_o=50), destino subió de 150 a 200 (delta_d=50).
     stock_actual = {
-        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "disponible": 50, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "disponible": 200, "descripcion": "ITEM"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -281,8 +281,8 @@ def test_sku_nuevo_solo_destino_no_transferencia(tmp_path):
     prev = _prev(baseline_items)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 200, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 200, "predespacho": 0, "disponible": 200, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -318,19 +318,22 @@ def test_ratio_limites(tmp_path):
 
     # curr 100/170: delta_o=100, delta_d=70, ratio=0.70 -> dentro -> alerta.
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 170, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 170, "predespacho": 0, "disponible": 170, "descripcion": "ITEM"},
     }
     assert len(detectar(db, stock_actual, prev, watch_pairs=[par])) == 1
 
     # curr 100/230: delta_o=100, delta_d=130, ratio=1.30 -> dentro -> alerta.
     stock_actual[("SKU001", "VES")]["stock"] = 230
+    stock_actual[("SKU001", "VES")]["disponible"] = 230
     assert len(detectar(db, stock_actual, prev, watch_pairs=[par])) == 1
 
     # curr 100/165: delta_o=100, delta_d=65, ratio=0.65 -> fuera -> sin alerta.
     stock_actual[("SKU001", "VES")]["stock"] = 165
+    stock_actual[("SKU001", "VES")]["disponible"] = 165
     assert len(detectar(db, stock_actual, prev, watch_pairs=[par])) == 0
 
     # curr 100/231: delta_o=100, delta_d=131, ratio=1.31 -> fuera -> sin alerta.
     stock_actual[("SKU001", "VES")]["stock"] = 231
+    stock_actual[("SKU001", "VES")]["disponible"] = 231
     assert len(detectar(db, stock_actual, prev, watch_pairs=[par])) == 0

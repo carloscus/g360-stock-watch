@@ -25,7 +25,7 @@ from datetime import datetime
 
 from src.config import Settings
 from src.database import Database
-from src.models import StockItem
+from src.models import StockItem, valor_disponible
 from src.services.comparator import ejecutar_check
 from src.services.erp_client import ERPClient
 from src.services.notifier import notificar_lote
@@ -133,12 +133,24 @@ class Scheduler:
                 return
 
             # Normalizar a clave (sku, almacen) -> datos.
+            # En 121, si "disponible" esta ausente/invalida, el sku se omite de
+            # stock_actual/items/snapshot (warning) y el resto del check sigue.
             stock_actual: dict[tuple[str, str], dict] = {}
             items: list[StockItem] = []
 
             for almacen, skus in stock_dict.items():
                 for sku, datos in skus.items():
                     clave = (sku, almacen)
+                    try:
+                        disp = valor_disponible(datos, almacen, sku)
+                    except ValueError as exc:
+                        logger.warning(
+                            "disponible ausente/invalido; se omite sku=%s almacen=%s: %s",
+                            sku,
+                            almacen,
+                            exc,
+                        )
+                        continue
                     stock_actual[clave] = datos
                     items.append(
                         StockItem(
@@ -146,7 +158,7 @@ class Scheduler:
                             almacen=almacen,
                             stock=int(datos.get("stock", 0)),
                             predespacho=int(datos.get("predespacho", 0)),
-                            disponible=int(datos.get("disponible", 0)),
+                            disponible=disp,
                             descripcion=datos.get("descripcion", ""),
                             um=datos.get("um", ""),
                             linea=datos.get("linea", ""),

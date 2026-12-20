@@ -36,7 +36,7 @@ def _item(sku, almacen, stock, predespacho, descripcion="ITEM") -> StockItem:
 
 
 def _prev(items):
-    return {(i.sku, i.almacen): {"stock": i.stock, "predespacho": i.predespacho} for i in items}
+    return {(i.sku, i.almacen): {"stock": i.stock, "predespacho": i.predespacho, "disponible": i.disponible} for i in items}
 
 
 def _par(umbral_abs_origen=30, umbral_pct_origen=0.15,
@@ -70,8 +70,8 @@ def test_umbral_porcentual_superado(tmp_path):
     prev = _prev(baseline)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 135, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 135, "predespacho": 0, "disponible": 135, "descripcion": "ITEM"},
     }
     # delta_o=100, delta_d=85, ratio=0.85 -> entre 0.7 y 1.3 OK.
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])
@@ -91,8 +91,8 @@ def test_umbral_porcentual_no_superado(tmp_path):
     prev = _prev(baseline)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 190, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 190, "predespacho": 0, "disponible": 190, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
     }
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])
     assert len(alertas) == 0
@@ -110,8 +110,8 @@ def test_umbral_hibrido_ambos_condiciones(tmp_path):
     prev = _prev(baseline)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "disponible": 200, "descripcion": "ITEM"},
     }
     # delta_o=100 (>=30 abs, >=30 pct), delta_d=100 (>=30 abs, >=15 pct), ratio=1.0
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])
@@ -131,8 +131,8 @@ def test_umbral_hibrido_solo_absoluto(tmp_path):
     prev = _prev(baseline)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 170, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 170, "predespacho": 0, "disponible": 170, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "disponible": 200, "descripcion": "ITEM"},
     }
     # delta_o=30 >= abs 30 OK, pero 30 < pct 40 -> salida_significativa False
     alertas = detectar(db, stock_actual, prev, watch_pairs=[par])
@@ -152,8 +152,8 @@ def test_umbral_hibrido_solo_porcentual(tmp_path):
     prev = _prev(baseline)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 150, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 150, "predespacho": 0, "disponible": 150, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "disponible": 200, "descripcion": "ITEM"},
     }
     alertas = detectar(db, stock_actual, prev, watch_pairs=[par])
     assert len(alertas) == 0
@@ -170,8 +170,8 @@ def test_stock_base_origen_cero_delta_positivo(tmp_path):
     prev = _prev(baseline)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 65, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "disponible": 50, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 65, "predespacho": 0, "disponible": 65, "descripcion": "ITEM"},
     }
     # base_o=100, stock_o=50 -> delta_o=50. abs=30, pct=0.15*100=15. 50>=30 AND 50>=15 OK.
     # base_d=0 (no hay baseline de VES), stock_d=65 -> delta_d=65.
@@ -195,8 +195,8 @@ def test_delta_o_menor_o_igual_cero_no_alerta(tmp_path):
 
     # Origen subió: stock_base_o=100, stock_o=150 -> delta_o=-50 <= 0.
     stock_actual = {
-        ("SKU001", "121"): {"stock": 150, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 150, "predespacho": 0, "disponible": 150, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "disponible": 200, "descripcion": "ITEM"},
     }
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])
     assert len(alertas) == 0
@@ -215,8 +215,8 @@ def test_delta_d_negativo_no_alerta(tmp_path):
 
     # Origen bajó (delta_o=50>0) pero destino bajó más (delta_d<0).
     stock_actual = {
-        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 50, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "disponible": 50, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 50, "predespacho": 0, "disponible": 50, "descripcion": "ITEM"},
     }
     # delta_o=50, delta_d=-50. entrada_significativa=False.
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])
@@ -235,8 +235,8 @@ def test_umbrales_guardados_en_alerta(tmp_path):
     prev = _prev(baseline)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "disponible": 200, "descripcion": "ITEM"},
     }
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])
     assert len(alertas) == 1
@@ -261,8 +261,8 @@ def test_movimiento_persistente_no_realerta(tmp_path):
     prev = _prev(prev_items)
 
     stock_actual = {
-        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 200, "predespacho": 0, "disponible": 200, "descripcion": "ITEM"},
     }
 
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])
@@ -288,8 +288,8 @@ def test_nuevo_movimiento_sobre_persistente(tmp_path):
 
     # curr = 50/250 -> origen sale 50 más (delta_o=50), destino entra 50 más (delta_d=50).
     stock_actual = {
-        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "descripcion": "ITEM"},
-        ("SKU001", "VES"): {"stock": 250, "predespacho": 0, "descripcion": "ITEM"},
+        ("SKU001", "121"): {"stock": 50, "predespacho": 0, "disponible": 50, "descripcion": "ITEM"},
+        ("SKU001", "VES"): {"stock": 250, "predespacho": 0, "disponible": 250, "descripcion": "ITEM"},
     }
 
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])

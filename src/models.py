@@ -89,6 +89,77 @@ class WatchPair:
     correlacion_max: float = 1.3
 
 
+# Campos validos por almacen (declarativo, fuente unica).
+# Almacenes conocidos (121, VES, 40): "stock" NO es campo valido (queda como
+# referencia cruda persistida, no se muestra ni participa en senales).
+# Almacenes desconocidos -> comportamiento historico (stock, predespacho, disponible).
+CAMPOS_VALIDOS_POR_ALMACEN: dict[str, tuple[str, ...]] = {
+    "121": ("disponible",),
+    "VES": ("disponible", "predespacho"),
+    "40": ("disponible", "predespacho"),
+}
+
+CAMPOS_VALIDOS_POR_DEFECTO: tuple[str, ...] = ("stock", "predespacho", "disponible")
+
+
+def campos_validos(almacen: str) -> tuple[str, ...]:
+    """Tupla de campos validos para `almacen` (copia; desconocido -> defecto)."""
+    return CAMPOS_VALIDOS_POR_ALMACEN.get(almacen, CAMPOS_VALIDOS_POR_DEFECTO)
+
+
+def campo_valido(almacen: str, campo: str) -> bool:
+    """Pertenencia exacta de `campo` a los campos validos de `almacen`."""
+    return campo in campos_validos(almacen)
+
+
+def valor_disponible(datos: dict, almacen: str, sku: str = "") -> int:
+    """Valor numerico de `disponible` para `almacen`/`sku`.
+
+    - Si `datos` trae "disponible" numerico -> int(valor).
+    - Si ausente/vacio/None:
+        * si `stock` y `predespacho` son validos (VES/40/desconocidos) ->
+          fallback max(0, stock - predespacho).
+        * si no (121) -> ValueError (nunca 0 silencioso).
+    - Valor no numerico -> ValueError.
+    """
+    if "disponible" in datos and datos["disponible"] not in (None, ""):
+        valor = datos["disponible"]
+        try:
+            return int(valor)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"disponible no numerico en almacen {almacen} sku {sku}: {valor!r}"
+            )
+
+    # "disponible" ausente / vacio / None.
+    if campo_valido(almacen, "predespacho"):
+        # VES/40/desconocidos: stock y predespacho son datos crudos persistidos;
+        # disponible se deriva como fallback cuando falta.
+        stock = datos.get("stock", 0)
+        predespacho = datos.get("predespacho", 0)
+        try:
+            stock_int = int(stock) if stock not in (None, "") else 0
+        except (TypeError, ValueError):
+            stock_int = 0
+        try:
+            pred_int = int(predespacho) if predespacho not in (None, "") else 0
+        except (TypeError, ValueError):
+            pred_int = 0
+        return max(0, stock_int - pred_int)
+
+    raise ValueError(f"disponible ausente en almacen {almacen} sku {sku}")
+
+
+# Almacenes con umbral de predespacho alto.
+# NOTA: 121 ya NO figura aqui. La supresion de PREDESPACHO_ALTO/QUEBRE en 121
+# se deriva de CAMPOS_VALIDOS_POR_ALMACEN (campo_valido(almacen,"predespacho")
+# es False para 121), no de una segunda lista de almacenes.
+UMBRALES_PREDESPACHO: dict[str, int] = {
+    "VES": 150,
+    "40": 200,
+}
+
+
 # Pares vigilados por defecto: INSPECCION(121) → VES y APT(40) → VES.
 # Los umbrales se leen de Settings (pydantic) y se inyectan al construir
 # los pares desde la configuración efectiva.
@@ -122,10 +193,3 @@ WATCH_PAIRS: list[WatchPair] = [
         correlacion_max=1.3,
     ),
 ]
-
-# Almacenes con umbral de predespacho alto.
-UMBRALES_PREDESPACHO: dict[str, int] = {
-    "VES": 150,
-    "121": 100,
-    "40": 200,
-}

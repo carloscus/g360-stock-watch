@@ -122,4 +122,4 @@ def test_timestamp_devuelto_es_el_ultimo(tmp_path):
 
     ts, filas = consultas.obtener_existencias(db, almacen="VES", limit=500)
     assert ts == t2.isoformat()
-    assert filas[0]["stock"] == 20
+    assert filas[0]["disponible"] == 20

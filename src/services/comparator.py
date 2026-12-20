@@ -29,6 +29,7 @@ from datetime import datetime
 
 from src.database import Database
 from src.models import Alert, WatchPair, UMBRALES_PREDESPACHO, WATCH_PAIRS
+from src.models import campo_valido, valor_disponible
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +42,23 @@ def _buscar_stock(
     return stock.get((sku, almacen), {})
 
 
-def _valor(stock: dict, clave: str, default: int = 0) -> int:
+def _valor_disponible(datos: dict, almacen: str, sku: str) -> int:
+    """Valor de `disponible` para `datos` de un registro.
+
+    - Registro vacio (ausente) -> 0 (contrato "ausente=0").
+    - Registro presente -> `valor_disponible` (disponible real; ValueError si
+      121 sin disponible).
+    """
+    if not datos:
+        return 0
+    return valor_disponible(datos, almacen, sku)
+
+
+def _valor_predespacho(datos: dict) -> int:
     try:
-        return int(stock.get(clave, default))
+        return int(datos.get("predespacho", 0))
     except (TypeError, ValueError):
-        return default
+        return 0
 
 
 def _sig(
@@ -130,33 +143,32 @@ def detectar(
             prev_o = _buscar_stock(stock_previo, sku, par.origen)
             prev_d = _buscar_stock(stock_previo, sku, par.destino)
 
-            stock_o = _valor(datos_o, "stock")
-            stock_d = _valor(datos_d, "stock")
-            pred_o = _valor(datos_o, "predespacho")
+            disp_o = _valor_disponible(datos_o, par.origen, sku)
+            disp_d = _valor_disponible(datos_d, par.destino, sku)
             desc = datos_o.get("descripcion") or datos_d.get("descripcion", "")
 
             base_o = baselines.get((sku, par.origen), {})
             base_d = baselines.get((sku, par.destino), {})
-            stock_base_o = _valor(base_o, "stock")
-            stock_base_d = _valor(base_d, "stock")
+            disp_base_o = _valor_disponible(base_o, par.origen, sku)
+            disp_base_d = _valor_disponible(base_d, par.destino, sku)
 
             # Deltas contra prev (intervalo) y contra baseline (acumulado).
-            stock_prev_o = _valor(prev_o, "stock")
-            stock_prev_d = _valor(prev_d, "stock")
-            pred_prev_o = _valor(prev_o, "predespacho")
-            pred_prev_d = _valor(prev_d, "predespacho")
+            disp_prev_o = _valor_disponible(prev_o, par.origen, sku)
+            disp_prev_d = _valor_disponible(prev_d, par.destino, sku)
+            pred_prev_o = _valor_predespacho(prev_o)
+            pred_prev_d = _valor_predespacho(prev_d)
 
-            delta_o_int = stock_prev_o - stock_o  # salida del origen vs previo
-            delta_d_int = stock_d - stock_prev_d  # entrada al destino vs previo
-            delta_o_cum = stock_base_o - stock_o  # salida del origen vs baseline
-            delta_d_cum = stock_d - stock_base_d  # entrada al destino vs baseline
+            delta_o_int = disp_prev_o - disp_o  # salida del origen vs previo
+            delta_d_int = disp_d - disp_prev_d  # entrada al destino vs previo
+            delta_o_cum = disp_base_o - disp_o  # salida del origen vs baseline
+            delta_d_cum = disp_d - disp_base_d  # entrada al destino vs baseline
 
             # Firma del intervalo (vs previo).
             sig_int = _sig(
                 delta_o_int,
                 delta_d_int,
-                stock_prev_o,
-                stock_prev_d,
+                disp_prev_o,
+                disp_prev_d,
                 par.umbral_abs_origen,
                 par.umbral_pct_origen,
                 par.umbral_abs_destino,
@@ -168,8 +180,8 @@ def detectar(
             sig_cum_ahora = _sig(
                 delta_o_cum,
                 delta_d_cum,
-                stock_base_o,
-                stock_base_d,
+                disp_base_o,
+                disp_base_d,
                 par.umbral_abs_origen,
                 par.umbral_pct_origen,
                 par.umbral_abs_destino,
@@ -178,13 +190,13 @@ def detectar(
                 par.correlacion_max,
             )
             # Para sig_cum_previo comparamos el previo contra el baseline.
-            delta_o_cum_previo = stock_base_o - stock_prev_o
-            delta_d_cum_previo = stock_prev_d - stock_base_d
+            delta_o_cum_previo = disp_base_o - disp_prev_o
+            delta_d_cum_previo = disp_prev_d - disp_base_d
             sig_cum_previo = _sig(
                 delta_o_cum_previo,
                 delta_d_cum_previo,
-                stock_base_o,
-                stock_base_d,
+                disp_base_o,
+                disp_base_d,
                 par.umbral_abs_origen,
                 par.umbral_pct_origen,
                 par.umbral_abs_destino,
@@ -209,6 +221,12 @@ def detectar(
             else:
                 delta_o_alerta, delta_d_alerta = delta_o_cum, delta_d_cum
 
+            # pred_o = predespacho del origen si es campo valido, si no 0.
+            pred_o = (
+                _valor_predespacho(datos_o)
+                if campo_valido(par.origen, "predespacho")
+                else 0
+            )
             alerta = Alert(
                 timestamp=ahora,
                 alert_type=par.alerta_tipo,
@@ -219,7 +237,7 @@ def detectar(
                 delta_stock_origen=delta_o_alerta,
                 delta_stock_destino=delta_d_alerta,
                 predespacho_valor=pred_o,
-                stock_actual=stock_o,
+                stock_actual=disp_o,
                 umbral_usado=float(par.umbral_abs_origen),
             )
             alerta.id = db.insertar_alerta(alerta)
@@ -232,16 +250,21 @@ def detectar(
 
     # ── 2. Predespacho alto (cruce) y quiebre (cruce) por almacén ──
     for (sku, almacen), datos in stock_actual.items():
+        # Suprime PREDESPACHO_ALTO/QUEBRE en almacenes donde "predespacho" no
+        # es campo valido (p.ej. 121), aunque se inyecte umbral para ese almacen.
+        if not campo_valido(almacen, "predespacho"):
+            continue
         umbral = umbrales_predespacho.get(almacen)
         if umbral is None:
             continue
-        pred_curr = _valor(datos, "predespacho")
-        stock_curr = _valor(datos, "stock")
+
+        disp_curr = valor_disponible(datos, almacen, sku)
+        pred_curr = _valor_predespacho(datos)
         desc = datos.get("descripcion", "")
 
         prev_datos = _buscar_stock(stock_previo, sku, almacen)
-        pred_prev = _valor(prev_datos, "predespacho")
-        stock_prev = _valor(prev_datos, "stock")
+        disp_prev = valor_disponible(prev_datos, almacen, sku) if prev_datos else 0
+        pred_prev = _valor_predespacho(prev_datos)
 
         # Predespacho alto: cruce curr_pred > umbral AND NOT (prev_pred > umbral).
         if pred_curr > umbral and not (pred_prev > umbral):
@@ -260,7 +283,7 @@ def detectar(
                 delta_stock_origen=0,
                 delta_stock_destino=0,
                 predespacho_valor=pred_curr,
-                stock_actual=stock_curr,
+                stock_actual=disp_curr,
                 umbral_usado=float(umbral),
             )
             alerta.id = db.insertar_alerta(alerta)
@@ -270,8 +293,8 @@ def detectar(
                 almacen, sku, pred_curr, umbral,
             )
 
-        # Quiebre: cruce curr_pred > curr_stock AND NOT (prev_pred > prev_stock).
-        if pred_curr > stock_curr and not (pred_prev > stock_prev):
+        # Quiebre: cruce curr_pred > disp_curr AND NOT (prev_pred > disp_prev).
+        if pred_curr > disp_curr and not (pred_prev > disp_prev):
             # Dedupe SQL.
             if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
                 "PRED_DESPACHO_QUEBRE", sku, almacen, "", dedupe_ventana_segundos
@@ -287,14 +310,14 @@ def detectar(
                 delta_stock_origen=0,
                 delta_stock_destino=0,
                 predespacho_valor=pred_curr,
-                stock_actual=stock_curr,
-                umbral_usado=float(stock_curr),
+                stock_actual=disp_curr,
+                umbral_usado=float(disp_curr),
             )
             alerta.id = db.insertar_alerta(alerta)
             nuevas.append(alerta)
             logger.info(
-                "Riesgo quiebre (cruce): almacen=%s sku=%s pred=%d stock=%d",
-                almacen, sku, pred_curr, stock_curr,
+                "Riesgo quiebre (cruce): almacen=%s sku=%s pred=%d disponible=%d",
+                almacen, sku, pred_curr, disp_curr,
             )
 
     return nuevas
@@ -335,11 +358,17 @@ def _watch_pairs_desde_settings(settings) -> list[WatchPair]:
 
 
 def _umbrales_predespacho_desde_settings(settings) -> dict[str, int]:
-    return {
+    """Umbrales de predespacho por almacén, filtrados por campo valido.
+
+    Se leen `umbral_predespacho_ves` y `umbral_predespacho_apt` de Settings.
+    NO se evalúa `settings.umbral_predespacho_inspeccion` (121 ya no tiene
+    umbral; su supresión deriva de `campo_valido(almacen,"predespacho")`).
+    """
+    umbrales = {
         "VES": getattr(settings, "umbral_predespacho_ves", 150),
-        "121": getattr(settings, "umbral_predespacho_inspeccion", 100),
         "40": getattr(settings, "umbral_predespacho_apt", 200),
     }
+    return {a: u for a, u in umbrales.items() if campo_valido(a, "predespacho")}
 
 
 def ejecutar_check(
