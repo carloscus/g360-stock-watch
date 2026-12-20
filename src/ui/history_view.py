@@ -6,7 +6,30 @@ import tkinter as tk
 from tkinter import ttk
 
 from src.database import Database
-from src.ui.orden_tabla import ordenar_filas, siguiente_orden, texto_encabezado
+from src.models import campo_valido
+from src.ui.orden_tabla import (
+    formatear_celda,
+    ordenar_filas,
+    siguiente_orden,
+    texto_encabezado,
+)
+
+# Sin columna Stock: no es campo válido de negocio en ningún almacén.
+COLUMNAS = (
+    "timestamp", "sku", "almacen", "predespacho", "disponible",
+    "descripcion", "um", "linea", "grupo", "tipo", "familia",
+)
+
+
+def _valor_celda(fila: dict, col: str):
+    """Valor a mostrar en la celda `col` de una fila histórica.
+
+    Predespacho muestra "—" cuando el almacén de la fila no lo tiene como
+    campo válido (ej. filas 121); nunca se inventa 0.
+    """
+    if col == "predespacho" and not campo_valido(fila.get("almacen", ""), "predespacho"):
+        return "—"
+    return formatear_celda(fila.get(col))
 
 
 class HistoryView(tk.Toplevel):
@@ -50,16 +73,12 @@ class HistoryView(tk.Toplevel):
 
         # Tabla (columnas/anchos/encabezados en atributos de instancia para
         # que _pintar y _ordenar_por los usen).
-        self._columnas = (
-            "timestamp", "sku", "almacen", "stock", "predespacho",
-            "disponible", "descripcion", "um", "linea", "grupo", "tipo", "familia",
-        )
+        self._columnas = COLUMNAS
         self.tree = ttk.Treeview(self, columns=self._columnas, show="headings")
         self._encabezados = {
             "timestamp": "Fecha/Hora",
             "sku": "SKU",
             "almacen": "Almacén",
-            "stock": "Stock",
             "predespacho": "Predespacho",
             "disponible": "Disponible",
             "descripcion": "Descripción",
@@ -70,7 +89,7 @@ class HistoryView(tk.Toplevel):
             "familia": "Familia",
         }
         self._anchos = {
-            "timestamp": 150, "sku": 70, "almacen": 70, "stock": 70,
+            "timestamp": 150, "sku": 70, "almacen": 70,
             "predespacho": 80, "disponible": 80, "descripcion": 220,
             "um": 60, "linea": 100, "grupo": 100, "tipo": 60, "familia": 80,
         }
@@ -102,13 +121,20 @@ class HistoryView(tk.Toplevel):
         """Devuelve una función que extrae el valor ordenable de una fila para `col`.
 
         - timestamp -> ISO datetime
-        - stock, predespacho, disponible -> numérico
+        - disponible -> numérico
+        - predespacho -> numérico solo si es campo válido del almacén; si no None
         - sku, almacen, descripcion, um, linea, grupo, tipo, familia -> texto
         """
         if col == "timestamp":
             return lambda f: f.get("timestamp", "")
-        if col in ("stock", "predespacho", "disponible"):
-            return lambda f: f.get(col, 0)
+        if col == "predespacho":
+            return lambda f: (
+                f.get("predespacho")
+                if campo_valido(f.get("almacen", ""), "predespacho")
+                else None
+            )
+        if col == "disponible":
+            return lambda f: f.get("disponible")
         return lambda f: f.get(col, "")
 
     def _pintar(self, filas: list[dict] | None = None) -> None:
@@ -132,11 +158,7 @@ class HistoryView(tk.Toplevel):
         for f in filas:
             self.tree.insert(
                 "", "end",
-                values=(
-                    f["timestamp"], f["sku"], f["almacen"], f["stock"],
-                    f["predespacho"], f["disponible"], f["descripcion"],
-                    f["um"], f["linea"], f["grupo"], f["tipo"], f["familia"],
-                ),
+                values=tuple(_valor_celda(f, col) for col in self._columnas),
             )
 
     def _ordenar_por(self, col: str) -> None:

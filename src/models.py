@@ -38,7 +38,19 @@ class Snapshot:
 
 @dataclass
 class Alert:
-    """Alerta detectada por el comparator."""
+    """Alerta detectada por el comparator.
+
+    Los nombres de columnas son legacy:
+    - `stock_actual` = DISPONIBLE del almacén relevante (origen en
+      transferencias, destino en ingresos, almacén en predespacho/quiebre).
+    - `delta_stock_origen` / `delta_stock_destino` = variación de DISPONIBLE
+      reportada por la señal.
+    - `predespacho_valor` = predespacho del origen en transferencias (si es
+      campo válido allí; 0 si no), 0 en ingresos, predespacho del almacén en
+      predespacho/quiebre.
+    Las filas históricas (previas al cambio) guardan stock; no se migran ni
+    reetiquetan.
+    """
 
     id: int | None = None
     timestamp: datetime | None = None
@@ -89,6 +101,28 @@ class WatchPair:
     correlacion_max: float = 1.3
 
 
+# Campos válidos por almacén (tabla declarativa, fuente única de verdad).
+# Toda decisión de lógica o UI sobre campos aplicables consulta esta tabla
+# (o helpers que solo deleguen en ella). `stock` NO es campo válido en ningún
+# almacén conocido: solo se parsea/persiste para derivación y trazabilidad.
+# Almacén desconocido => comportamiento conservador (sin campos de negocio).
+CAMPOS_VALIDOS_POR_ALMACEN: dict[str, tuple[str, ...]] = {
+    "121": ("disponible",),
+    "VES": ("disponible", "predespacho"),
+    "40": ("disponible", "predespacho"),
+}
+
+
+def campos_validos(almacen: str) -> tuple[str, ...]:
+    """Campos válidos de `almacen`; desconocido => tupla vacía (conservador)."""
+    return CAMPOS_VALIDOS_POR_ALMACEN.get(str(almacen), ())
+
+
+def campo_valido(almacen: str, campo: str) -> bool:
+    """True si `campo` es válido en `almacen` según la tabla declarativa."""
+    return campo in campos_validos(almacen)
+
+
 # Pares vigilados por defecto: INSPECCION(121) → VES y APT(40) → VES.
 # Los umbrales se leen de Settings (pydantic) y se inyectan al construir
 # los pares desde la configuración efectiva.
@@ -124,9 +158,11 @@ WATCH_PAIRS: list[WatchPair] = [
 ]
 
 # Almacenes con umbral de predespacho alto.
+# 121 no figura: la supresión de PREDESPACHO_ALTO/QUIEBRE se deriva de
+# CAMPOS_VALIDOS_POR_ALMACEN (predespacho no es campo válido en 121), no de
+# una lista paralela de almacenes.
 UMBRALES_PREDESPACHO: dict[str, int] = {
     "VES": 150,
-    "121": 100,
     "40": 200,
 }
 

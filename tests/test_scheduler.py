@@ -18,24 +18,26 @@ def _crear_db_tmp(tmp_path) -> Database:
     return db
 
 
-def _item(sku, almacen, stock, predespacho=0, descripcion="ITEM") -> StockItem:
+def _item(sku, almacen, disponible, predespacho=0, descripcion="ITEM") -> StockItem:
+    """El 3er argumento es `disponible`; stock se guarda distinto (+1000)
+    para que la fixture no enmascare el cambio de métrica."""
     return StockItem(
         sku=sku,
         almacen=almacen,
-        stock=stock,
+        stock=disponible + 1000,
         predespacho=predespacho,
-        disponible=stock,
+        disponible=disponible,
         descripcion=descripcion,
         um="UND",
     )
 
 
 def _erp_dict_sin_disponible() -> dict:
-    """Dict mutable con disponible y descripcion (según contrato del test)."""
+    """Dict mutable con disponible != stock (para no enmascarar el cambio)."""
     return {
         "121": {
             "SKU1": {
-                "stock": 200,
+                "stock": 500,
                 "predespacho": 0,
                 "disponible": 200,
                 "descripcion": "SKU1 desc",
@@ -43,7 +45,7 @@ def _erp_dict_sin_disponible() -> dict:
         },
         "VES": {
             "SKU1": {
-                "stock": 100,
+                "stock": 500,
                 "predespacho": 0,
                 "disponible": 100,
                 "descripcion": "SKU1 VES desc",
@@ -53,11 +55,11 @@ def _erp_dict_sin_disponible() -> dict:
 
 
 def _erp_dict_cambio() -> dict:
-    """Segundo check: 121=100, VES=200 (movimiento: transferencia)."""
+    """Segundo check: disponible 121=100, VES=200 (movimiento: transferencia)."""
     return {
         "121": {
             "SKU1": {
-                "stock": 100,
+                "stock": 400,
                 "predespacho": 0,
                 "disponible": 100,
                 "descripcion": "SKU1 desc",
@@ -65,7 +67,7 @@ def _erp_dict_cambio() -> dict:
         },
         "VES": {
             "SKU1": {
-                "stock": 200,
+                "stock": 600,
                 "predespacho": 0,
                 "disponible": 200,
                 "descripcion": "SKU1 VES desc",
@@ -111,8 +113,10 @@ def test_primer_check_siembra_0_alertas_baseline_snapshot(tmp_path, monkeypatch)
     assert callback_recibido == [([], True, {})]
     assert len(db.obtener_ultimo_snapshot()) == 2  # 121 + VES
     baselines = db.cargar_baselines()
-    assert baselines[("SKU1", "121")]["stock"] == 200
-    assert baselines[("SKU1", "VES")]["stock"] == 100
+    assert baselines[("SKU1", "121")]["stock"] == 500
+    assert baselines[("SKU1", "VES")]["stock"] == 500
+    assert baselines[("SKU1", "121")]["disponible"] == 200
+    assert baselines[("SKU1", "VES")]["disponible"] == 100
 
 
 def test_segundo_check_con_movimiento_1_alerta(tmp_path, monkeypatch):
@@ -244,7 +248,8 @@ def test_reinicio_no_re_siembra_misma_db(tmp_path, monkeypatch):
 
     # Baseline se mantiene: 121 sigue en 200
     baselines = db.cargar_baselines()
-    assert baselines[("SKU1", "121")]["stock"] == 200
+    assert baselines[("SKU1", "121")]["stock"] == 500
+    assert baselines[("SKU1", "121")]["disponible"] == 200
 
 
 def test_reset_baseline_re_siembra_y_0_alertas(tmp_path, monkeypatch):
@@ -287,7 +292,8 @@ def test_reset_baseline_re_siembra_y_0_alertas(tmp_path, monkeypatch):
     sched._check()
     assert callback_recibido == [([], True, {})]
     baselines = db.cargar_baselines()
-    assert baselines[("SKU1", "121")]["stock"] == 100  # nuevo baseline
+    assert baselines[("SKU1", "121")]["stock"] == 400  # nuevo baseline
+    assert baselines[("SKU1", "121")]["disponible"] == 100
 
 
 def test_stop_event_set_antes_de_check_no_escribe_snapshot(tmp_path, monkeypatch):

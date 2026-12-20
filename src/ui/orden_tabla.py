@@ -120,3 +120,8 @@ def texto_encabezado(base: str, activa: bool, asc: bool) -> str:
     if not activa:
         return base
     return f"{base} {'▲' if asc else '▼'}"
+
+
+def formatear_celda(valor):
+    """Valor para celda: None (campo inválido/ausente) -> "—"; 0 real se conserva."""
+    return "—" if valor is None else valor

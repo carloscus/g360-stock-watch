@@ -95,7 +95,7 @@ class ConfigDialog(tk.Toplevel):
             ("Umbral envío VES→121 (absoluto)", "umbral_envio_ves_121_abs", "int", ">= 0"),
             ("Umbral envío VES→121 (porcentual)", "umbral_envio_ves_121_pct", "float", "0.0 a 1.0"),
             ("Umbral predespacho alto VES", "umbral_predespacho_ves", "int", ""),
-            ("Umbral predespacho alto INSPECCION", "umbral_predespacho_inspeccion", "int", ""),
+            ("Umbral predespacho alto INSPECCION", "umbral_predespacho_inspeccion", "int", "sin efecto: 121 no tiene predespacho válido"),
             ("Umbral predespacho alto APT", "umbral_predespacho_apt", "int", ""),
             ("Intervalo de chequeo (segundos)", "check_interval_seconds", "int", "600=10 min, 300=5 min"),
             ("Máx. toasts por ciclo", "max_toasts_por_ciclo", "int", "0 = sin toasts"),

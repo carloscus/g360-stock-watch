@@ -106,11 +106,43 @@ def _parsear_archivo(ruta: Path) -> dict[str, dict[str, dict]]:
     return parsers.parsear_stock_desde_xls(str(ruta))
 
 
+def _disponible_valido(datos: dict) -> int | None:
+    """Valor numérico REAL de disponible en `datos`, o None si falta/derivado."""
+    if datos.get("_disponible_derivado"):
+        return None
+    valor = datos.get("disponible")
+    if valor in (None, ""):
+        return None
+    try:
+        return int(valor)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalizar_disponible(datos: dict) -> dict:
+    """Copia el ítem derivando D = max(0, S - P) si no trae disponible real."""
+    item = dict(datos)
+    if _disponible_valido(item) is None:
+        item["disponible"] = max(
+            0,
+            int(item.get("stock", 0)) - int(item.get("predespacho", 0)),
+        )
+        item["_disponible_derivado"] = True
+    return item
+
+
 def _fusionar(
     a: dict[str, dict[str, dict]],
     b: dict[str, dict[str, dict]],
 ) -> dict[str, dict[str, dict]]:
-    """Fusiona dos reportes por (almacén, SKU) sumando stock y predespacho."""
+    """Fusiona dos reportes por (almacén, SKU) sumando stock y predespacho.
+
+    Misma regla de derivación que el parser (regla F): valores REALES de
+    disponible se suman entre sí; si falta el valor real en alguno de los dos
+    reportes, se deriva UNA sola vez D = max(0, ΣS − ΣP) tras sumar stock y
+    predespacho. Por eso se conservan los valores crudos hasta decidir la rama:
+    derivar antes de fusionar ocultaría el déficit de la fuente faltante.
+    """
     resultado: dict[str, dict[str, dict]] = {}
     for almacen, items in a.items():
         destino = resultado.setdefault(almacen, {})
@@ -119,23 +151,30 @@ def _fusionar(
     for almacen, items in b.items():
         destino = resultado.setdefault(almacen, {})
         for sku, datos in items.items():
-            if sku in destino:
-                existente = destino[sku]
-                existente["stock"] = int(existente.get("stock", 0)) + int(
-                    datos.get("stock", 0)
-                )
-                existente["predespacho"] = int(existente.get("predespacho", 0)) + int(
-                    datos.get("predespacho", 0)
-                )
-                # Recalcular disponible tras sumar stock/pred si falta en alguno.
-                if "disponible" not in existente or "disponible" not in datos:
-                    existente["disponible"] = max(
-                        0, existente["stock"] - existente["predespacho"]
-                    )
-                else:
-                    existente["disponible"] = int(existente.get("disponible", 0)) + int(
-                        datos.get("disponible", 0)
-                    )
-            else:
+            if sku not in destino:
                 destino[sku] = dict(datos)
+                continue
+            existente = destino[sku]
+            d_existente = _disponible_valido(existente)
+            d_nuevo = _disponible_valido(datos)
+            existente["stock"] = int(existente.get("stock", 0)) + int(
+                datos.get("stock", 0)
+            )
+            existente["predespacho"] = int(existente.get("predespacho", 0)) + int(
+                datos.get("predespacho", 0)
+            )
+            if d_existente is not None and d_nuevo is not None:
+                existente["disponible"] = d_existente + d_nuevo
+                existente.pop("_disponible_derivado", None)
+            else:
+                existente["disponible"] = max(
+                    0, existente["stock"] - existente["predespacho"]
+                )
+                existente["_disponible_derivado"] = True
+    # Ítems de una sola fuente: recién ahora se normaliza el disponible faltante.
+    for almacen, items in resultado.items():
+        for sku, datos in items.items():
+            items[sku] = _normalizar_disponible(datos)
+            # El sentinel es interno: no se filtra al resultado fusionado.
+            items[sku].pop("_disponible_derivado", None)
     return resultado

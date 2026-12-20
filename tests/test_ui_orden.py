@@ -181,11 +181,11 @@ def test_movimientos_valor_de_numerico_y_texto():
 def test_existencias_valor_de_numerico_y_texto():
     view = _instanciar_vista_sin_tk(ev.ExistenciasView)
     filas = [
-        {"sku": "B", "descripcion": "z", "um": "u", "stock": 10, "predespacho": 2, "disponible": 8},
-        {"sku": "A", "descripcion": "y", "um": "u", "stock": 2, "predespacho": 9, "disponible": 1},
+        {"sku": "B", "descripcion": "z", "um": "u", "predespacho": 2, "disponible": 8},
+        {"sku": "A", "descripcion": "y", "um": "u", "predespacho": 9, "disponible": 1},
     ]
     view._filas = filas
-    ordenada = ordenar_filas(view._filas, view._valor_por_columna("stock"), inverso=False)
+    ordenada = ordenar_filas(view._filas, view._valor_por_columna("disponible"), inverso=False)
     assert [f["sku"] for f in ordenada] == ["A", "B"]
     ordenada = ordenar_filas(view._filas, view._valor_por_columna("sku"), inverso=False)
     assert [f["sku"] for f in ordenada] == ["A", "B"]
@@ -194,18 +194,21 @@ def test_existencias_valor_de_numerico_y_texto():
 def test_history_valor_de_numerico_y_fecha():
     view = _instanciar_vista_sin_tk(hv.HistoryView)
     filas = [
-        {"timestamp": "2026-03-01T00:00:00", "sku": "B", "almacen": "121", "stock": 10,
+        {"timestamp": "2026-03-01T00:00:00", "sku": "B", "almacen": "121",
          "predespacho": 2, "disponible": 8, "descripcion": "z", "um": "u", "linea": "l",
          "grupo": "g", "tipo": "t", "familia": "f"},
-        {"timestamp": "2026-01-01T00:00:00", "sku": "A", "almacen": "40", "stock": 2,
+        {"timestamp": "2026-01-01T00:00:00", "sku": "A", "almacen": "40",
          "predespacho": 9, "disponible": 1, "descripcion": "y", "um": "u", "linea": "l",
          "grupo": "g", "tipo": "t", "familia": "f"},
     ]
     view._filas = filas
     ordenada = ordenar_filas(view._filas, view._valor_por_columna("timestamp"), inverso=False)
     assert [f["sku"] for f in ordenada] == ["A", "B"]
-    ordenada = ordenar_filas(view._filas, view._valor_por_columna("stock"), inverso=False)
+    ordenada = ordenar_filas(view._filas, view._valor_por_columna("disponible"), inverso=False)
     assert [f["sku"] for f in ordenada] == ["A", "B"]
+    # 121 no tiene predespacho valido -> la clave de orden es None (al final en asc).
+    assert view._valor_por_columna("predespacho")(filas[0]) is None
+    assert view._valor_por_columna("predespacho")(filas[1]) == 9
 
 
 def test_permanencia_valor_de_duracion_y_fecha():
@@ -259,6 +262,16 @@ def test_columnas_para_121_incluye_referencia_ves():
     assert "predespacho_ves" in columnas
     assert encabezados["disponible_ves"] == "Disponible VES"
     assert encabezados["predespacho_ves"] == "Predesp. VES"
+    # 121 no tiene stock ni predespacho propio como campo valido.
+    assert "stock" not in columnas
+    assert "predespacho" not in columnas
+
+
+def test_columnas_para_sin_columna_stock_en_ningun_almacen():
+    """'stock' no es campo valido de negocio: ninguna vista lo muestra."""
+    for almacen in ["121", "VES", "40", "otro"]:
+        columnas, _, _ = ev._columnas_para(almacen)
+        assert "stock" not in columnas
 
 
 def test_columnas_para_no_121_sin_referencia_ves():
@@ -302,6 +315,21 @@ def test_existencias_valor_por_columna_nueva_columnas_ves():
     valor_predespacho_ves = view._valor_por_columna("predespacho_ves")
     assert valor_disponible_ves(filas[0]) == 500
     assert valor_predespacho_ves(filas[0]) == 300
+
+
+def test_ui_orden_existencias_disponible_ves_none_va_al_final_asc():
+    """Referencia VES ausente (None) ordena al final en asc; 0 real ordena como numero."""
+    view = _instanciar_vista_sin_tk(ev.ExistenciasView)
+    filas = [
+        {"sku": "A", "disponible_ves": None},
+        {"sku": "B", "disponible_ves": 0},
+        {"sku": "C", "disponible_ves": 5},
+    ]
+    view._filas = filas
+    ordenada = ordenar_filas(
+        view._filas, view._valor_por_columna("disponible_ves"), inverso=False
+    )
+    assert [f["sku"] for f in ordenada] == ["B", "C", "A"]
 
 
 def test_existencias_orden_por_disponible_ves_121():

@@ -14,49 +14,61 @@ from tkinter import ttk
 from src.database import Database
 from src.services import consultas
 from src.config import Settings
-from src.ui.orden_tabla import ordenar_filas, siguiente_orden, texto_encabezado
+from src.models import campo_valido, campos_validos
+from src.ui.orden_tabla import (
+    formatear_celda,
+    ordenar_filas,
+    siguiente_orden,
+    texto_encabezado,
+)
+
+_ENCABEZADOS_EXISTENCIAS = {
+    "sku": "SKU",
+    "descripcion": "Descripción",
+    "um": "UM",
+    "disponible": "Disponible",
+    "predespacho": "Predespacho",
+    "disponible_ves": "Disponible VES",
+    "predespacho_ves": "Predesp. VES",
+}
+
+_ANCHOS_EXISTENCIAS = {
+    "sku": 100, "descripcion": 300, "um": 60,
+    "disponible": 100, "predespacho": 100,
+    "disponible_ves": 100, "predespacho_ves": 100,
+}
+
+
+def _mostrar_referencia_ves(almacen: str, campos: tuple[str, ...]) -> bool:
+    """Referencias VES solo si el almacén es conocido, no tiene predespacho
+    propio y VES sí tiene ambos campos válidos (derivado de la tabla)."""
+    return (
+        bool(campos)
+        and "predespacho" not in campos
+        and campo_valido("VES", "disponible")
+        and campo_valido("VES", "predespacho")
+    )
 
 
 def _columnas_para(almacen: str) -> tuple[tuple[str, ...], dict[str, str], dict[str, int]]:
-    """Devuelve (columnas, encabezados, anchos) según el almacén.
+    """Devuelve (columnas, encabezados, anchos) según campos válidos del almacén.
 
-    Para almacén "121" incluye: disponible_ves, predespacho_ves.
-    Para otros almacenes, columnas estándar sin referencia VES.
-    La suma de anchos total <= 900 para pantalla cómoda.
+    Base SKU/Descripción/UM + campos de negocio válidos según
+    CAMPOS_VALIDOS_POR_ALMACEN (sin Stock: no es campo válido). Para 121
+    agrega referencias VES (campos válidos de VES).
     """
-    if str(almacen) == "121":
-        columnas = ("sku", "descripcion", "um", "stock", "predespacho", "disponible",
-                    "disponible_ves", "predespacho_ves")
-        encabezados = {
-            "sku": "SKU",
-            "descripcion": "Descripción",
-            "um": "UM",
-            "stock": "Stock",
-            "predespacho": "Predespacho",
-            "disponible": "Disponible 121",
-            "disponible_ves": "Disponible VES",
-            "predespacho_ves": "Predesp. VES",
-        }
-        anchos = {
-            "sku": 100, "descripcion": 300, "um": 60,
-            "stock": 80, "predespacho": 100, "disponible": 100,
-            "disponible_ves": 100, "predespacho_ves": 100,
-        }
-    else:
-        columnas = ("sku", "descripcion", "um", "stock", "predespacho", "disponible")
-        encabezados = {
-            "sku": "SKU",
-            "descripcion": "Descripción",
-            "um": "UM",
-            "stock": "Stock",
-            "predespacho": "Predespacho",
-            "disponible": "Disponible",
-        }
-        anchos = {
-            "sku": 100, "descripcion": 300, "um": 60,
-            "stock": 80, "predespacho": 100, "disponible": 100,
-        }
-    return columnas, encabezados, anchos
+    campos = campos_validos(str(almacen))
+    columnas = ["sku", "descripcion", "um"]
+    if "disponible" in campos:
+        columnas.append("disponible")
+    if "predespacho" in campos:
+        columnas.append("predespacho")
+    if _mostrar_referencia_ves(str(almacen), campos):
+        columnas.extend(["disponible_ves", "predespacho_ves"])
+    columnas_t = tuple(columnas)
+    encabezados = {c: _ENCABEZADOS_EXISTENCIAS[c] for c in columnas_t}
+    anchos = {c: _ANCHOS_EXISTENCIAS[c] for c in columnas_t}
+    return columnas_t, encabezados, anchos
 
 
 class ExistenciasView(tk.Toplevel):
@@ -66,7 +78,6 @@ class ExistenciasView(tk.Toplevel):
         super().__init__(parent)
         self.db = db
         self.settings = settings
-        self.es_121 = str(settings.almacen_vista_defecto) == "121"
         self.title(f"Existencias — almacén {settings.almacen_vista_defecto}")
         self.geometry("900x520")
         self._filas: list[dict] = []
@@ -126,11 +137,11 @@ class ExistenciasView(tk.Toplevel):
     def _valor_por_columna(self, col: str):
         """Devuelve una función que extrae el valor ordenable de una fila para `col`.
 
-        - stock, predespacho, disponible, disponible_ves, predespacho_ves -> numérico
-        - sku, descripcion, um -> texto
+        Columnas numéricas (None si la referencia no existe -> al final en asc);
+        sku, descripcion, um -> texto.
         """
-        if col in ("stock", "predespacho", "disponible", "disponible_ves", "predespacho_ves"):
-            return lambda f: f.get(col, 0)
+        if col in ("predespacho", "disponible", "disponible_ves", "predespacho_ves"):
+            return lambda f: f.get(col)
         return lambda f: f.get(col, "")
 
     def _pintar(self, filas: list[dict] | None = None) -> None:
@@ -154,19 +165,10 @@ class ExistenciasView(tk.Toplevel):
         if filas:
             self.lbl_vacio.grid_remove()
             for f in filas:
-                valores = (
-                    f.get("sku", ""),
-                    f.get("descripcion", ""),
-                    f.get("um", ""),
-                    f.get("stock", 0),
-                    f.get("predespacho", 0),
-                    f.get("disponible", 0),
+                # "—" para None (campo inválido/ausente); 0 real se conserva.
+                valores = tuple(
+                    formatear_celda(f.get(col)) for col in self._columnas
                 )
-                if self.es_121:
-                    valores += (
-                        f.get("disponible_ves", 0),
-                        f.get("predespacho_ves", 0),
-                    )
                 self.tree.insert("", "end", values=valores)
         else:
             self.lbl_vacio.configure(
@@ -210,7 +212,7 @@ class ExistenciasView(tk.Toplevel):
         almacen = self.settings.almacen_vista_defecto
         timestamp, filas = consultas.obtener_existencias(
             self.db, almacen, busqueda=busqueda, limit=500,
-            incluir_referencia_ves=self.es_121
+            incluir_referencia_ves="disponible_ves" in self._columnas,
         )
 
         self.lbl_ts.configure(text=f"Último snapshot: {timestamp or '—'}")

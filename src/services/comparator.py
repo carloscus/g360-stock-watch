@@ -1,25 +1,64 @@
-"""Comparator: detecta transferencias y alertas de predespacho.
+"""Comparator: detecta transferencias, ingresos y alertas de predespacho.
 
 Contrato (cerrado):
 
     def detectar(db, stock_actual, stock_previo, watch_pairs=None, umbrales_predespacho=None) -> list[Alert]
     def ejecutar_check(db, stock_actual, stock_previo, settings) -> list[Alert]
 
-- `stock_actual` y `stock_previo`: dict[(sku, almacen)] -> {"stock": int, "predespacho": int, ...}.
+- `stock_actual` y `stock_previo`: dict[(sku, almacen)] -> {"stock": int, "predespacho": int, "disponible": int, ...}.
 - `stock_previo` lo construye el scheduler desde `db.obtener_ultimo_snapshot()` ANTES de guardar
   el snapshot actual. Si es None o vacío, `detectar` devuelve [] y loguea warning (el scheduler siembra).
-- Si un (sku, almacen) falta en prev: prev stock/pred = 0.
+- Si un (sku, almacen) falta en prev: prev disponible/pred = 0.
 - El baseline se carga dentro de `detectar`; si está vacío, devuelve [] y loguea warning.
-- Se eliminó `_ratio_correlacion`, `_existe_alerta_reciente` en memoria y el parámetro `umbral_correlacion`.
-- `sig(Δo, Δd, ref_o, ref_d)` = Δo > 0 AND Δo >= abs_o AND (ref_o <= 0 OR Δo >= pct_o*ref_o)
-  AND Δd >= 0 AND Δd >= abs_d AND (ref_d <= 0 OR Δd >= pct_d*ref_d) AND corr_min <= Δd/Δo <= corr_max.
-- `delta_*_cum` contra baseline; `delta_*_int` contra prev.
-- Transferencia = sig_int OR (sig_cum_ahora AND NOT sig_cum_previo).
-- Predespacho alto = cruce curr_pred > umbral AND NOT (prev_pred > umbral).
-- Quiebre = cruce curr_pred > curr_stock AND NOT (prev_pred > prev_stock).
-- SKU nuevo SOLO en destino NO dispara transferencia (no hay Δo > 0); puede disparar predespacho/quiebre.
+
+Campos válidos por almacén (fuente única: `models.CAMPOS_VALIDOS_POR_ALMACEN`):
+- 121: ("disponible",) ; VES: ("disponible", "predespacho") ;
+  40: ("disponible", "predespacho") ; desconocido: conservador (sin señales
+  ni campos de negocio).
+- `stock` NO es campo válido en ningún almacén: solo se persiste para
+  derivación/trazabilidad. TODAS las señales se calculan sobre `disponible` (D).
+- PREDESPACHO_ALTO y PRED_DESPACHO_QUEBRE se evalúan solo si "predespacho" es
+  campo válido en el almacén (se suprimen en 121 aunque se inyecte umbral;
+  la supresión deriva de la tabla, nunca de un hardcode "121").
+
+Señales (D = disponible; registro ausente D=0):
+- Transferencias por par o→d (pares: 121→VES, 40→VES, VES→121):
+  Δo_int = D_prev,o − D_curr,o ; Δd_int = D_curr,d − D_prev,d ;
+  refs = D_prev de cada extremo; acumulados y sig_cum_previo contra baseline
+  igual que antes.
+  sig(Δo,Δd,ref_o,ref_d,abs_o,pct_o,abs_d,pct_d,corr_min,corr_max) =
+      Δo>0 AND Δo>=abs_o AND (ref_o<=0 OR Δo>=pct_o*ref_o)
+      AND Δd>=0 AND Δd>=abs_d AND (ref_d<=0 OR Δd>=pct_d*ref_d)
+      AND corr_min <= Δd/Δo <= corr_max.
+  transferencia = sig_int OR (sig_cum_ahora AND NOT sig_cum_previo).
+  Deltas reportados: los del intervalo si dispara sig_int; si no los acumulados.
+- Ingresos: g(d, ref, abs_u, pct_u) = d>0 AND d>=abs_u AND (ref<=0 OR d>=pct_u*ref).
+  _firma_ingreso dispara = g(delta_int,ref_int) OR (g(delta_cum,ref_cum) AND
+  NOT g(delta_cum_previo,ref_cum)); delta_reportado = delta_int si dispara_int,
+  sino delta_cum. INGRESO_APT sobre D de 40. INGRESO_VES_EXTERNO: _residual_ves
+  sobre D de VES/40/121; referencias D_prev,VES y D_base,VES.
+- Predespacho alto (cruce): P_curr > umbral AND NOT (P_prev > umbral).
+- Quiebre (cruce): (D_curr == 0 AND P_curr > 0) AND NOT (D_prev == 0 AND P_prev > 0).
+  CAMBIO SEMÁNTICO respecto de la vieja P > S: incluye P == S (todo
+  comprometido, disponible en 0 sin déficit). No son fórmulas equivalentes por
+  el clamp de D; el caso S=0,P=0 no alerta.
+- SKU nuevo SOLO en destino NO dispara transferencia (no hay Δo > 0).
 - SKU ausente del actual: no se itera, sin alerta. SKU ausente de prev: prev=0.
-- Movimiento que persiste: sig_cum_previo verdadero → no re-alerta. Movimiento nuevo encima: sig_int verdadero → alerta.
+- Movimiento que persiste: sig_cum_previo verdadero → no re-alerta.
+
+Mapeo de campos de Alert (nombres de columna legacy, ver Alert):
+  | Tipo                              | stock_actual | predespacho_valor              | deltas            |
+  | Transferencias (3 pares)          | D origen     | P origen si válido allí, 0 si no | delta de D       |
+  | INGRESO_APT / INGRESO_VES_EXTERNO | D destino    | 0 siempre                     | delta de D        |
+  | PREDESPACHO_ALTO / QUEBRE         | D almacén    | P del almacén                 | 0                 |
+  umbral_usado: umbral absoluto; en quiebre, D actual (contrato existente).
+
+RIESGO ACEPTADO (decisión explícita del usuario): al calcular señales sobre
+disponible, un cambio de predespacho SIN movimiento físico puede disparar
+señales falsas (ej. 121 P:0→300 y VES P:300→0 con stock constante ⇒
+transferencia falsa con ratio 1.0; cancelación de compromiso en 40 ⇒ ingreso
+APT falso) o enmascarar reales (residual VES). Se acepta sin guard; los tests
+lo documentan explícitamente.
 """
 
 from __future__ import annotations
@@ -35,6 +74,7 @@ from src.models import (
     WatchPair,
     UMBRALES_PREDESPACHO,
     WATCH_PAIRS,
+    campo_valido,
 )
 
 logger = logging.getLogger(__name__)
@@ -53,6 +93,22 @@ def _valor(stock: dict, clave: str, default: int = 0) -> int:
         return int(stock.get(clave, default))
     except (TypeError, ValueError):
         return default
+
+
+def _predespacho_valido(datos: dict, almacen: str) -> int:
+    """Predespacho del registro solo si es campo válido del almacén; si no 0."""
+    if not campo_valido(almacen, "predespacho"):
+        return 0
+    return _valor(datos, "predespacho")
+
+
+def _disponible_registro(
+    stock: dict[tuple[str, str], dict] | None, sku: str, almacen: str
+) -> int:
+    """D de un registro de `stock` (0 si falta o si 'disponible' no es válido)."""
+    if not campo_valido(almacen, "disponible"):
+        return 0
+    return _valor(_buscar_stock(stock, sku, almacen), "disponible")
 
 
 def _sig(
@@ -149,8 +205,7 @@ def _residual_ves(
       res_cum  = cumVES − máx(0, −cum40) − máx(0, −cum121)
       res_cum_prev = (prevVES−baseVES) − máx(0, −(prev40−base40)) − máx(0, −(prev121−base121))
 
-    Un caída en 40 o 121 "explica" una caída en VES (merma interna), por lo que
-    el residual es el incremento de VES que no se justifica por esas caídas.
+    Los argumentos son DISPONIBLE (D) de cada almacén.
     Devuelve (res_int, res_cum, res_cum_prev).
     """
     delta_ves = curr_ves - prev_ves
@@ -172,6 +227,318 @@ def _residual_ves(
     return res_int, res_cum, res_cum_prev
 
 
+def _alertas_transferencias(
+    db: Database,
+    stock_actual: dict[tuple[str, str], dict],
+    stock_previo: dict[tuple[str, str], dict],
+    baselines: dict[tuple[str, str], dict],
+    watch_pairs: list[WatchPair],
+    skus_actual_por_alm: dict[str, set[str]],
+    ahora: datetime,
+    dedupe_ventana_segundos: int,
+) -> list[Alert]:
+    """Transferencias por par vigilado sobre DISPONIBLE (D)."""
+    nuevas: list[Alert] = []
+    for par in watch_pairs:
+        # Almacén desconocido (o sin disponible válido): conservador, sin señales.
+        if not (
+            campo_valido(par.origen, "disponible")
+            and campo_valido(par.destino, "disponible")
+        ):
+            continue
+        skus = skus_actual_por_alm.get(par.origen, set()) | skus_actual_por_alm.get(
+            par.destino, set()
+        )
+        for sku in sorted(skus):
+            alerta = _evaluar_par(
+                db, par, sku, stock_actual, stock_previo, baselines,
+                ahora, dedupe_ventana_segundos,
+            )
+            if alerta is not None:
+                nuevas.append(alerta)
+    return nuevas
+
+
+def _evaluar_par(
+    db: Database,
+    par: WatchPair,
+    sku: str,
+    stock_actual: dict[tuple[str, str], dict],
+    stock_previo: dict[tuple[str, str], dict],
+    baselines: dict[tuple[str, str], dict],
+    ahora: datetime,
+    dedupe_ventana_segundos: int,
+) -> Alert | None:
+    """Evalúa un SKU para un par origen→destino y devuelve Alert o None."""
+    datos_o = _buscar_stock(stock_actual, sku, par.origen)
+    datos_d = _buscar_stock(stock_actual, sku, par.destino)
+    prev_o = _buscar_stock(stock_previo, sku, par.origen)
+    prev_d = _buscar_stock(stock_previo, sku, par.destino)
+
+    d_o = _disponible_registro(stock_actual, sku, par.origen)
+    d_d = _disponible_registro(stock_actual, sku, par.destino)
+    d_prev_o = _disponible_registro(stock_previo, sku, par.origen)
+    d_prev_d = _disponible_registro(stock_previo, sku, par.destino)
+    d_base_o = _disponible_registro(baselines, sku, par.origen)
+    d_base_d = _disponible_registro(baselines, sku, par.destino)
+
+    delta_o_int = d_prev_o - d_o
+    delta_d_int = d_d - d_prev_d
+    delta_o_cum = d_base_o - d_o
+    delta_d_cum = d_d - d_base_d
+
+    sig_int = _sig(
+        delta_o_int, delta_d_int, d_prev_o, d_prev_d,
+        par.umbral_abs_origen, par.umbral_pct_origen,
+        par.umbral_abs_destino, par.umbral_pct_destino,
+        par.correlacion_min, par.correlacion_max,
+    )
+    sig_cum_ahora = _sig(
+        delta_o_cum, delta_d_cum, d_base_o, d_base_d,
+        par.umbral_abs_origen, par.umbral_pct_origen,
+        par.umbral_abs_destino, par.umbral_pct_destino,
+        par.correlacion_min, par.correlacion_max,
+    )
+    sig_cum_previo = _sig(
+        d_base_o - d_prev_o, d_prev_d - d_base_d, d_base_o, d_base_d,
+        par.umbral_abs_origen, par.umbral_pct_origen,
+        par.umbral_abs_destino, par.umbral_pct_destino,
+        par.correlacion_min, par.correlacion_max,
+    )
+    if not (sig_int or (sig_cum_ahora and not sig_cum_previo)):
+        return None
+    if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
+        par.alerta_tipo, sku, par.origen, par.destino, dedupe_ventana_segundos
+    ):
+        return None
+
+    if sig_int:  # deltas del intervalo si dispara sig_int; si no los acumulados
+        delta_o_alerta, delta_d_alerta = delta_o_int, delta_d_int
+    else:
+        delta_o_alerta, delta_d_alerta = delta_o_cum, delta_d_cum
+
+    desc = datos_o.get("descripcion") or datos_d.get("descripcion", "")
+    alerta = Alert(
+        timestamp=ahora,
+        alert_type=par.alerta_tipo,
+        sku=sku,
+        descripcion=desc,
+        almacen_origen=par.origen,
+        almacen_destino=par.destino,
+        delta_stock_origen=delta_o_alerta,
+        delta_stock_destino=delta_d_alerta,
+        predespacho_valor=_predespacho_valido(datos_o, par.origen),
+        stock_actual=d_o,
+        umbral_usado=float(par.umbral_abs_origen),
+    )
+    alerta.id = db.insertar_alerta(alerta)
+    logger.info(
+        "Transferencia detectada: %s %s→%s sku=%s delta_o=%d delta_d=%d",
+        par.alerta_tipo, par.origen, par.destino, sku,
+        delta_o_alerta, delta_d_alerta,
+    )
+    return alerta
+
+
+def _alertas_ingreso_apt(
+    db: Database,
+    stock_actual: dict[tuple[str, str], dict],
+    stock_previo: dict[tuple[str, str], dict],
+    baselines: dict[tuple[str, str], dict],
+    skus_actual_por_alm: dict[str, set[str]],
+    umbral: UmbralIngreso,
+    ahora: datetime,
+    dedupe_ventana_segundos: int,
+) -> list[Alert]:
+    """INGRESO_APT sobre DISPONIBLE del almacén 40."""
+    if not campo_valido("40", "disponible"):
+        return []
+    nuevas: list[Alert] = []
+    for sku in sorted(skus_actual_por_alm.get("40", set())):
+        datos40 = _buscar_stock(stock_actual, sku, "40")
+        curr40 = _disponible_registro(stock_actual, sku, "40")
+        prev40 = _disponible_registro(stock_previo, sku, "40")
+        base40 = _disponible_registro(baselines, sku, "40")
+
+        dispara, delta_reportado = _firma_ingreso(
+            curr40 - prev40, curr40 - base40, prev40 - base40,
+            prev40, base40, umbral.absoluto, umbral.pct,
+        )
+        if not dispara:
+            continue
+        if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
+            "INGRESO_APT", sku, "", "40", dedupe_ventana_segundos
+        ):
+            continue
+        alerta = Alert(
+            timestamp=ahora,
+            alert_type="INGRESO_APT",
+            sku=sku,
+            descripcion=datos40.get("descripcion", ""),
+            almacen_origen="",
+            almacen_destino="40",
+            delta_stock_origen=0,
+            delta_stock_destino=delta_reportado,
+            predespacho_valor=0,
+            stock_actual=curr40,
+            umbral_usado=float(umbral.absoluto),
+        )
+        alerta.id = db.insertar_alerta(alerta)
+        nuevas.append(alerta)
+        logger.info(
+            "Ingreso APT detectado: sku=%s almacen=40 delta=%d curr=%d umbral=%d",
+            sku, delta_reportado, curr40, umbral.absoluto,
+        )
+    return nuevas
+
+
+def _alertas_ingreso_ves(
+    db: Database,
+    stock_actual: dict[tuple[str, str], dict],
+    stock_previo: dict[tuple[str, str], dict],
+    baselines: dict[tuple[str, str], dict],
+    skus_actual_por_alm: dict[str, set[str]],
+    umbral: UmbralIngreso,
+    ahora: datetime,
+    dedupe_ventana_segundos: int,
+) -> list[Alert]:
+    """INGRESO_VES_EXTERNO: residual de DISPONIBLE de VES vs caídas 40/121."""
+    if not campo_valido("VES", "disponible"):
+        return []
+    nuevas: list[Alert] = []
+    for sku in sorted(skus_actual_por_alm.get("VES", set())):
+        datos_ves = _buscar_stock(stock_actual, sku, "VES")
+        curr_ves = _disponible_registro(stock_actual, sku, "VES")
+        prev_ves = _disponible_registro(stock_previo, sku, "VES")
+        base_ves = _disponible_registro(baselines, sku, "VES")
+
+        curr_40 = _disponible_registro(stock_actual, sku, "40")
+        prev_40 = _disponible_registro(stock_previo, sku, "40")
+        base_40 = _disponible_registro(baselines, sku, "40")
+        curr_121 = _disponible_registro(stock_actual, sku, "121")
+        prev_121 = _disponible_registro(stock_previo, sku, "121")
+        base_121 = _disponible_registro(baselines, sku, "121")
+
+        res_int, res_cum, res_cum_prev = _residual_ves(
+            curr_ves, prev_ves, base_ves,
+            curr_40, prev_40, base_40,
+            curr_121, prev_121, base_121,
+        )
+        dispara, delta_reportado = _firma_ingreso(
+            res_int, res_cum, res_cum_prev,
+            prev_ves, base_ves, umbral.absoluto, umbral.pct,
+        )
+        if not dispara:
+            continue
+        if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
+            "INGRESO_VES_EXTERNO", sku, "", "VES", dedupe_ventana_segundos
+        ):
+            continue
+        alerta = Alert(
+            timestamp=ahora,
+            alert_type="INGRESO_VES_EXTERNO",
+            sku=sku,
+            descripcion=datos_ves.get("descripcion", ""),
+            almacen_origen="",
+            almacen_destino="VES",
+            delta_stock_origen=0,
+            delta_stock_destino=delta_reportado,
+            predespacho_valor=0,
+            stock_actual=curr_ves,
+            umbral_usado=float(umbral.absoluto),
+        )
+        alerta.id = db.insertar_alerta(alerta)
+        nuevas.append(alerta)
+        logger.info(
+            "Ingreso VES externo detectado: sku=%s almacen=VES residual=%d curr=%d umbral=%d",
+            sku, delta_reportado, curr_ves, umbral.absoluto,
+        )
+    return nuevas
+
+
+def _alertas_predespacho(
+    db: Database,
+    stock_actual: dict[tuple[str, str], dict],
+    stock_previo: dict[tuple[str, str], dict],
+    umbrales_predespacho: dict[str, int],
+    ahora: datetime,
+    dedupe_ventana_segundos: int,
+) -> list[Alert]:
+    """PREDESPACHO_ALTO y PRED_DESPACHO_QUEBRE, solo donde predespacho es válido."""
+    nuevas: list[Alert] = []
+    for (sku, almacen), datos in stock_actual.items():
+        if not campo_valido(almacen, "predespacho"):
+            continue
+        umbral = umbrales_predespacho.get(almacen)
+        if umbral is None:
+            continue
+        d_curr = _valor(datos, "disponible")
+        p_curr = _valor(datos, "predespacho")
+        desc = datos.get("descripcion", "")
+        prev_datos = _buscar_stock(stock_previo, sku, almacen)
+        d_prev = _valor(prev_datos, "disponible")
+        p_prev = _valor(prev_datos, "predespacho")
+
+        if p_curr > umbral and not (p_prev > umbral):
+            if not _dedupe(db, "PREDESPACHO_ALTO", sku, almacen, dedupe_ventana_segundos):
+                nuevas.append(_crear_alerta_predespacho(
+                    db, ahora, "PREDESPACHO_ALTO", sku, desc, almacen,
+                    d_curr, p_curr, float(umbral),
+                    "Predespacho alto (cruce):", umbral,
+                ))
+        # Cambio semántico: D == 0 y P > 0 (incluye P == S); S=0,P=0 no alerta.
+        if (d_curr == 0 and p_curr > 0) and not (d_prev == 0 and p_prev > 0):
+            if not _dedupe(db, "PRED_DESPACHO_QUEBRE", sku, almacen, dedupe_ventana_segundos):
+                nuevas.append(_crear_alerta_predespacho(
+                    db, ahora, "PRED_DESPACHO_QUEBRE", sku, desc, almacen,
+                    d_curr, p_curr, float(d_curr),
+                    "Riesgo quiebre (cruce):", d_curr,
+                ))
+    return nuevas
+
+
+def _dedupe(
+    db: Database, alert_type: str, sku: str, almacen: str, ventana: int
+) -> bool:
+    if ventana <= 0:
+        return False
+    return db.existe_alerta_reciente(alert_type, sku, almacen, "", ventana)
+
+
+def _crear_alerta_predespacho(
+    db: Database,
+    ahora: datetime,
+    alert_type: str,
+    sku: str,
+    desc: str,
+    almacen: str,
+    disponible: int,
+    predespacho: int,
+    umbral_usado: float,
+    etiqueta_log: str,
+    valor_log: int,
+) -> Alert:
+    alerta = Alert(
+        timestamp=ahora,
+        alert_type=alert_type,
+        sku=sku,
+        descripcion=desc,
+        almacen_origen=almacen,
+        almacen_destino="",
+        delta_stock_origen=0,
+        delta_stock_destino=0,
+        predespacho_valor=predespacho,
+        stock_actual=disponible,
+        umbral_usado=umbral_usado,
+    )
+    alerta.id = db.insertar_alerta(alerta)
+    logger.info(
+        "%s almacen=%s sku=%s pred=%d disponible=%d ref=%d",
+        etiqueta_log, almacen, sku, predespacho, disponible, valor_log,
+    )
+    return alerta
+
+
 def detectar(
     db: Database,
     stock_actual: dict[tuple[str, str], dict],
@@ -183,32 +550,11 @@ def detectar(
 ) -> list[Alert]:
     """Ejecuta la detección sobre stock_actual vs stock_previo y baseline.
 
-    Contrato (cerrado):
-
-    - `stock_actual` y `stock_previo`: dict[(sku, almacen)] -> {"stock": int, "predespacho": int, ...}.
-    - `stock_previo` lo construye el scheduler desde `db.obtener_ultimo_snapshot()` ANTES de guardar
-      el snapshot actual. Si es None o vacío, `detectar` devuelve [] y loguea warning (el scheduler siembra).
-    - Si un (sku, almacen) falta en prev: prev stock/pred = 0. Si falta en base: base = 0.
-    - El baseline se carga dentro de `detectar`; si está vacío, devuelve [] y loguea warning.
-    - `dedupe_ventana_segundos`: si >0, `db.existe_alerta_reciente` evita re-alerta de una misma señal
-      en la ventana (clave alert_type, sku, almacen_origen, almacen_destino).
-    - `umbrales_ingreso`: dict[str, UmbralIngreso] con las señales de ingreso. Default `UMBRALES_INGRESO`.
-
-    Secciones (en orden):
-      1. Transferencias por par vigilado (TRANSFERENCIA_*), incluyendo
-         ENVIO_VES_121 (par VES→121).
+    Contrato detallado en el docstring del módulo. Secciones (en orden):
+      1. Transferencias por par vigilado (TRANSFERENCIA_*, ENVIO_VES_121).
       2. Ingresos (INGRESO_APT, INGRESO_VES_EXTERNO).
-      3. Predespacho alto (PREDESPACHO_ALTO) y quiebre (PRED_DESPACHO_QUEBRE) por almacén.
-
-    Campos de Alert por sección:
-      - Transferencia: descripcion del origen, almacen_origen/destino = par, deltas reportados,
-        predespacho_valor = pred origen, stock_actual = stock origen, umbral_usado = abs_origen.
-      - Ingreso: descripcion de datos del almacén destino, almacen_origen="", almacen_destino=almacén,
-        delta_stock_origen=0, delta_stock_destino=delta reportado, predespacho_valor=0,
-        stock_actual=stock destino, umbral_usado=float(absoluto).
-      - ENVIO_VES_121: como transferencia (origen VES, destino 121).
-      - Predespacho/quiebre: almacen_origen=almacén, almacen_destino="", deltas 0,
-        predespacho_valor=pred curr, stock_actual=stock curr.
+      3. Predespacho alto (PREDESPACHO_ALTO) y quiebre (PRED_DESPACHO_QUEBRE),
+         solo en almacenes donde "predespacho" es campo válido.
 
     Retorna la lista de alertas nuevas insertadas en la DB.
     """
@@ -227,307 +573,33 @@ def detectar(
         logger.warning("detectar: baseline vacío; sin detección (siembra).")
         return nuevas
 
-    # Índices de SKUs por almacén para recorrer eficientemente.
     skus_actual_por_alm: dict[str, set[str]] = {}
     for (sku, almacen) in stock_actual:
         skus_actual_por_alm.setdefault(almacen, set()).add(sku)
 
-    # ── 1. Transferencias por par vigilado ────────────────────────────
-    for par in watch_pairs:
-        skus_origen = skus_actual_por_alm.get(par.origen, set())
-        skus_destino = skus_actual_por_alm.get(par.destino, set())
-        skus = skus_origen | skus_destino
+    nuevas.extend(_alertas_transferencias(
+        db, stock_actual, stock_previo, baselines, watch_pairs,
+        skus_actual_por_alm, ahora, dedupe_ventana_segundos,
+    ))
 
-        for sku in sorted(skus):
-            datos_o = _buscar_stock(stock_actual, sku, par.origen)
-            datos_d = _buscar_stock(stock_actual, sku, par.destino)
-            prev_o = _buscar_stock(stock_previo, sku, par.origen)
-            prev_d = _buscar_stock(stock_previo, sku, par.destino)
-
-            stock_o = _valor(datos_o, "stock")
-            stock_d = _valor(datos_d, "stock")
-            pred_o = _valor(datos_o, "predespacho")
-            desc = datos_o.get("descripcion") or datos_d.get("descripcion", "")
-
-            base_o = baselines.get((sku, par.origen), {})
-            base_d = baselines.get((sku, par.destino), {})
-            stock_base_o = _valor(base_o, "stock")
-            stock_base_d = _valor(base_d, "stock")
-
-            # Deltas contra prev (intervalo) y contra baseline (acumulado).
-            stock_prev_o = _valor(prev_o, "stock")
-            stock_prev_d = _valor(prev_d, "stock")
-            pred_prev_o = _valor(prev_o, "predespacho")
-            pred_prev_d = _valor(prev_d, "predespacho")
-
-            delta_o_int = stock_prev_o - stock_o  # salida del origen vs previo
-            delta_d_int = stock_d - stock_prev_d  # entrada al destino vs previo
-            delta_o_cum = stock_base_o - stock_o  # salida del origen vs baseline
-            delta_d_cum = stock_d - stock_base_d  # entrada al destino vs baseline
-
-            # Firma del intervalo (vs previo).
-            sig_int = _sig(
-                delta_o_int,
-                delta_d_int,
-                stock_prev_o,
-                stock_prev_d,
-                par.umbral_abs_origen,
-                par.umbral_pct_origen,
-                par.umbral_abs_destino,
-                par.umbral_pct_destino,
-                par.correlacion_min,
-                par.correlacion_max,
-            )
-            # Firma acumulada ahora y en el previo.
-            sig_cum_ahora = _sig(
-                delta_o_cum,
-                delta_d_cum,
-                stock_base_o,
-                stock_base_d,
-                par.umbral_abs_origen,
-                par.umbral_pct_origen,
-                par.umbral_abs_destino,
-                par.umbral_pct_destino,
-                par.correlacion_min,
-                par.correlacion_max,
-            )
-            # Para sig_cum_previo comparamos el previo contra el baseline.
-            delta_o_cum_previo = stock_base_o - stock_prev_o
-            delta_d_cum_previo = stock_prev_d - stock_base_d
-            sig_cum_previo = _sig(
-                delta_o_cum_previo,
-                delta_d_cum_previo,
-                stock_base_o,
-                stock_base_d,
-                par.umbral_abs_origen,
-                par.umbral_pct_origen,
-                par.umbral_abs_destino,
-                par.umbral_pct_destino,
-                par.correlacion_min,
-                par.correlacion_max,
-            )
-
-            es_transferencia = sig_int or (sig_cum_ahora and not sig_cum_previo)
-            if not es_transferencia:
-                continue
-
-            # Dedupe SQL: evitar re-alerta de un movimiento persistente.
-            if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
-                par.alerta_tipo, sku, par.origen, par.destino, dedupe_ventana_segundos
-            ):
-                continue
-
-            # Deltas que dispararon la alerta (no mezclar escalas).
-            if sig_int:
-                delta_o_alerta, delta_d_alerta = delta_o_int, delta_d_int
-            else:
-                delta_o_alerta, delta_d_alerta = delta_o_cum, delta_d_cum
-
-            alerta = Alert(
-                timestamp=ahora,
-                alert_type=par.alerta_tipo,
-                sku=sku,
-                descripcion=desc,
-                almacen_origen=par.origen,
-                almacen_destino=par.destino,
-                delta_stock_origen=delta_o_alerta,
-                delta_stock_destino=delta_d_alerta,
-                predespacho_valor=pred_o,
-                stock_actual=stock_o,
-                umbral_usado=float(par.umbral_abs_origen),
-            )
-            alerta.id = db.insertar_alerta(alerta)
-            nuevas.append(alerta)
-            logger.info(
-                "Transferencia detectada: %s %s→%s sku=%s delta_o=%d delta_d=%d",
-                par.alerta_tipo, par.origen, par.destino, sku,
-                delta_o_alerta, delta_d_alerta,
-            )
-
-    # ── 2. Ingresos (antes de predespacho, después de transferencias) ────
-    # skus_actual_por_alm ya está definido arriba (línea 231) para transferencias;
-    # se reutiliza aquí sin reconstruir.
-
-    def _stock_en(almacen: str, sku: str) -> int:
-        """Stock de un SKU en un almacén de stock_actual (0 si no existe)."""
-        return _valor(_buscar_stock(stock_actual, sku, almacen), "stock")
-
-    def _stock_prev_en(almacen: str, sku: str) -> int:
-        return _valor(_buscar_stock(stock_previo, sku, almacen), "stock")
-
-    def _stock_base_en(almacen: str, sku: str) -> int:
-        base = baselines.get((sku, almacen), {})
-        return _valor(base, "stock")
-
-    # 2a. INGRESO_APT: SKUs presentes en almacén "40".
     umbral_apt = umbrales_ingreso.get("ingreso_apt")
     if umbral_apt is not None:
-        for sku in sorted(skus_actual_por_alm.get("40", set())):
-            datos40 = _buscar_stock(stock_actual, sku, "40")
-            curr40 = _valor(datos40, "stock")
-            desc = datos40.get("descripcion", "")
+        nuevas.extend(_alertas_ingreso_apt(
+            db, stock_actual, stock_previo, baselines, skus_actual_por_alm,
+            umbral_apt, ahora, dedupe_ventana_segundos,
+        ))
 
-            prev40 = _stock_prev_en("40", sku)
-            base40 = _stock_base_en("40", sku)
-
-            delta_int = curr40 - prev40
-            delta_cum = curr40 - base40
-            delta_cum_prev = prev40 - base40
-
-            dispara, delta_reportado = _firma_ingreso(
-                delta_int, delta_cum, delta_cum_prev,
-                prev40, base40, umbral_apt.absoluto, umbral_apt.pct,
-            )
-            if not dispara:
-                continue
-
-            if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
-                "INGRESO_APT", sku, "", "40", dedupe_ventana_segundos
-            ):
-                continue
-
-            alerta = Alert(
-                timestamp=ahora,
-                alert_type="INGRESO_APT",
-                sku=sku,
-                descripcion=desc,
-                almacen_origen="",
-                almacen_destino="40",
-                delta_stock_origen=0,
-                delta_stock_destino=delta_reportado,
-                predespacho_valor=0,
-                stock_actual=curr40,
-                umbral_usado=float(umbral_apt.absoluto),
-            )
-            alerta.id = db.insertar_alerta(alerta)
-            nuevas.append(alerta)
-            logger.info(
-                "Ingreso APT detectado: sku=%s almacen=40 delta=%d curr=%d umbral=%d",
-                sku, delta_reportado, curr40, umbral_apt.absoluto,
-            )
-
-    # 2b. INGRESO_VES_EXTERNO: SKUs presentes en almacén "VES".
     umbral_ves = umbrales_ingreso.get("ingreso_ves_externo")
     if umbral_ves is not None:
-        for sku in sorted(skus_actual_por_alm.get("VES", set())):
-            datos_ves = _buscar_stock(stock_actual, sku, "VES")
-            curr_ves = _valor(datos_ves, "stock")
-            desc = datos_ves.get("descripcion", "")
+        nuevas.extend(_alertas_ingreso_ves(
+            db, stock_actual, stock_previo, baselines, skus_actual_por_alm,
+            umbral_ves, ahora, dedupe_ventana_segundos,
+        ))
 
-            prev_ves = _stock_prev_en("VES", sku)
-            base_ves = _stock_base_en("VES", sku)
-            curr_40 = _stock_en("40", sku)
-            prev_40 = _stock_prev_en("40", sku)
-            base_40 = _stock_base_en("40", sku)
-            curr_121 = _stock_en("121", sku)
-            prev_121 = _stock_prev_en("121", sku)
-            base_121 = _stock_base_en("121", sku)
-
-            res_int, res_cum, res_cum_prev = _residual_ves(
-                curr_ves, prev_ves, base_ves,
-                curr_40, prev_40, base_40,
-                curr_121, prev_121, base_121,
-            )
-
-            dispara, delta_reportado = _firma_ingreso(
-                res_int, res_cum, res_cum_prev,
-                prev_ves, base_ves, umbral_ves.absoluto, umbral_ves.pct,
-            )
-            if not dispara:
-                continue
-
-            if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
-                "INGRESO_VES_EXTERNO", sku, "", "VES", dedupe_ventana_segundos
-            ):
-                continue
-
-            alerta = Alert(
-                timestamp=ahora,
-                alert_type="INGRESO_VES_EXTERNO",
-                sku=sku,
-                descripcion=desc,
-                almacen_origen="",
-                almacen_destino="VES",
-                delta_stock_origen=0,
-                delta_stock_destino=delta_reportado,
-                predespacho_valor=0,
-                stock_actual=curr_ves,
-                umbral_usado=float(umbral_ves.absoluto),
-            )
-            alerta.id = db.insertar_alerta(alerta)
-            nuevas.append(alerta)
-            logger.info(
-                "Ingreso VES externo detectado: sku=%s almacen=VES residual=%d curr=%d umbral=%d",
-                sku, delta_reportado, curr_ves, umbral_ves.absoluto,
-            )
-
-    # ── 3. Predespacho alto (cruce) y quiebre (cruce) por almacén ──
-    for (sku, almacen), datos in stock_actual.items():
-        umbral = umbrales_predespacho.get(almacen)
-        if umbral is None:
-            continue
-        pred_curr = _valor(datos, "predespacho")
-        stock_curr = _valor(datos, "stock")
-        desc = datos.get("descripcion", "")
-
-        prev_datos = _buscar_stock(stock_previo, sku, almacen)
-        pred_prev = _valor(prev_datos, "predespacho")
-        stock_prev = _valor(prev_datos, "stock")
-
-        # Predespacho alto: cruce curr_pred > umbral AND NOT (prev_pred > umbral).
-        if pred_curr > umbral and not (pred_prev > umbral):
-            # Dedupe SQL.
-            if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
-                "PREDESPACHO_ALTO", sku, almacen, "", dedupe_ventana_segundos
-            ):
-                continue
-            alerta = Alert(
-                timestamp=ahora,
-                alert_type="PREDESPACHO_ALTO",
-                sku=sku,
-                descripcion=desc,
-                almacen_origen=almacen,
-                almacen_destino="",
-                delta_stock_origen=0,
-                delta_stock_destino=0,
-                predespacho_valor=pred_curr,
-                stock_actual=stock_curr,
-                umbral_usado=float(umbral),
-            )
-            alerta.id = db.insertar_alerta(alerta)
-            nuevas.append(alerta)
-            logger.info(
-                "Predespacho alto (cruce): almacen=%s sku=%s pred=%d umbral=%d",
-                almacen, sku, pred_curr, umbral,
-            )
-
-        # Quiebre: cruce curr_pred > curr_stock AND NOT (prev_pred > prev_stock).
-        if pred_curr > stock_curr and not (pred_prev > stock_prev):
-            # Dedupe SQL.
-            if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
-                "PRED_DESPACHO_QUEBRE", sku, almacen, "", dedupe_ventana_segundos
-            ):
-                continue
-            alerta = Alert(
-                timestamp=ahora,
-                alert_type="PRED_DESPACHO_QUEBRE",
-                sku=sku,
-                descripcion=desc,
-                almacen_origen=almacen,
-                almacen_destino="",
-                delta_stock_origen=0,
-                delta_stock_destino=0,
-                predespacho_valor=pred_curr,
-                stock_actual=stock_curr,
-                umbral_usado=float(stock_curr),
-            )
-            alerta.id = db.insertar_alerta(alerta)
-            nuevas.append(alerta)
-            logger.info(
-                "Riesgo quiebre (cruce): almacen=%s sku=%s pred=%d stock=%d",
-                almacen, sku, pred_curr, stock_curr,
-            )
-
+    nuevas.extend(_alertas_predespacho(
+        db, stock_actual, stock_previo, umbrales_predespacho,
+        ahora, dedupe_ventana_segundos,
+    ))
     return nuevas
 
 
@@ -594,9 +666,11 @@ def _umbrales_ingreso_desde_settings(settings) -> dict[str, UmbralIngreso]:
 
 
 def _umbrales_predespacho_desde_settings(settings) -> dict[str, int]:
+    # 121 omitido a propósito: predespacho no es campo válido allí y la
+    # supresión deriva de CAMPOS_VALIDOS_POR_ALMACEN. El setting
+    # `umbral_predespacho_inspeccion` se conserva por compatibilidad pero es inerte.
     return {
         "VES": getattr(settings, "umbral_predespacho_ves", 150),
-        "121": getattr(settings, "umbral_predespacho_inspeccion", 100),
         "40": getattr(settings, "umbral_predespacho_apt", 200),
     }
 

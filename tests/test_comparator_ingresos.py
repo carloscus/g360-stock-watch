@@ -17,20 +17,28 @@ def _crear_db_tmp(tmp_path) -> Database:
     return db
 
 
-def _item(sku, almacen, stock, predespacho=0, descripcion="ITEM") -> StockItem:
+def _item(sku, almacen, disponible, predespacho=0, descripcion="ITEM") -> StockItem:
+    """El 3er argumento es `disponible`; stock se guarda distinto (+1000)
+    para que la fixture no enmascare el cambio de métrica."""
     return StockItem(
         sku=sku,
         almacen=almacen,
-        stock=stock,
+        stock=disponible + 1000,
         predespacho=predespacho,
-        disponible=stock,
+        disponible=disponible,
         descripcion=descripcion,
         um="UND",
     )
 
 
 def _prev(items):
-    return {(i.sku, i.almacen): {"stock": i.stock, "predespacho": i.predespacho} for i in items}
+    return {
+        (i.sku, i.almacen): {
+            "stock": i.stock, "predespacho": i.predespacho,
+            "disponible": i.disponible,
+        }
+        for i in items
+    }
 
 
 def _settings_simple() -> SimpleNamespace:
@@ -68,7 +76,7 @@ def test_ingreso_apt_dispara_por_intervalo(tmp_path):
 
     prev = _prev(baseline)
     stock_actual = {
-        ("SKU1", "40"): {"stock": 250, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "40"): {"stock": 1250, "disponible": 250, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -92,7 +100,7 @@ def test_ingreso_apt_solo_pct_no_dispara(tmp_path):
 
     prev = _prev(baseline)
     stock_actual = {
-        ("SKU1", "40"): {"stock": 125, "predespacho": 0},  # delta=25 >= abs 100? NO
+        ("SKU1", "40"): {"stock": 1125, "disponible": 125, "predespacho": 0},  # delta=25 >= abs 100? NO
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -108,7 +116,7 @@ def test_ingreso_apt_solo_abs_no_dispara(tmp_path):
 
     prev = _prev(baseline)
     stock_actual = {
-        ("SKU1", "40"): {"stock": 1100, "predespacho": 0},  # delta=100 >= abs 100; pct*ref=200, 100<200
+        ("SKU1", "40"): {"stock": 2100, "disponible": 1100, "predespacho": 0},  # delta=100 >= abs 100; pct*ref=200, 100<200
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -122,9 +130,9 @@ def test_ingreso_apt_sku_nuevo_en_prev_cero_dispara(tmp_path):
     baseline = [_item("SKU1", "40", 100, 0)]
     db.guardar_baseline(baseline, ahora)
 
-    prev = {("SKU1", "40"): {"stock": 0, "predespacho": 0}}  # sin prev para este SKU → se trata como 0
+    prev = {("SKU1", "40"): {"stock": 1000, "disponible": 0, "predespacho": 0}}  # sin prev para este SKU → se trata como 0
     stock_actual = {
-        ("SKU1", "40"): {"stock": 250, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "40"): {"stock": 1250, "disponible": 250, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -143,7 +151,7 @@ def test_ingreso_apt_ref_cero_dispara(tmp_path):
 
     prev = _prev(baseline)  # prev40=0, base40=0
     stock_actual = {
-        ("SKU1", "40"): {"stock": 150, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "40"): {"stock": 1150, "disponible": 150, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -160,7 +168,7 @@ def test_ingreso_apt_persistente_no_realerta(tmp_path):
 
     prev = _prev(baseline)  # 40=100
     stock_actual = {
-        ("SKU1", "40"): {"stock": 250, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "40"): {"stock": 1250, "disponible": 250, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     a1 = detectar(db, stock_actual, prev)
@@ -182,7 +190,7 @@ def test_ingreso_apt_nuevo_sobre_acumulado_sí_alerta(tmp_path):
     prev_items = [_item("SKU1", "40", 250, 0)]
     prev = _prev(prev_items)
     stock_actual = {
-        ("SKU1", "40"): {"stock": 400, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "40"): {"stock": 1400, "disponible": 400, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -197,7 +205,7 @@ def test_ingreso_apt_siembra_prev_vacio_devuelve_vacio(tmp_path):
     db.guardar_baseline([_item("SKU1", "40", 100, 0)], ahora)
 
     stock_actual = {
-        ("SKU1", "40"): {"stock": 250, "predespacho": 0},
+        ("SKU1", "40"): {"stock": 1250, "disponible": 250, "predespacho": 0},
     }
 
     assert detectar(db, stock_actual, None) == []
@@ -213,7 +221,7 @@ def test_ingreso_apt_dedupe_ventana_activa(tmp_path, monkeypatch):
 
     prev = _prev(baseline)
     stock_actual = {
-        ("SKU1", "40"): {"stock": 250, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "40"): {"stock": 1250, "disponible": 250, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     # Primera detección: inserta la alerta.
@@ -239,8 +247,8 @@ def test_ingreso_ves_externo_100_explicado_por_caida_40_no_alerta(tmp_path):
 
     prev = _prev(baseline)  # 40=200, VES=100
     stock_actual = {
-        ("SKU1", "40"): {"stock": 100, "predespacho": 0},  # Δ40 = -100
-        ("SKU1", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES = +100
+        ("SKU1", "40"): {"stock": 1100, "disponible": 100, "predespacho": 0},  # Δ40 = -100
+        ("SKU1", "VES"): {"stock": 1200, "disponible": 200, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES = +100
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -260,8 +268,8 @@ def test_ingreso_ves_externo_residual_parcial_alerta(tmp_path):
 
     prev = _prev(baseline)  # 40=200, VES=100
     stock_actual = {
-        ("SKU1", "40"): {"stock": 160, "predespacho": 0},  # Δ40 = -40
-        ("SKU1", "VES"): {"stock": 300, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES = +200
+        ("SKU1", "40"): {"stock": 1160, "disponible": 160, "predespacho": 0},  # Δ40 = -40
+        ("SKU1", "VES"): {"stock": 1300, "disponible": 300, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES = +200
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -287,8 +295,8 @@ def test_ingreso_ves_externo_explicado_por_caida_121_no_alerta(tmp_path):
 
     prev = _prev(baseline)  # 121=200, VES=100
     stock_actual = {
-        ("SKU1", "121"): {"stock": 100, "predespacho": 0},  # Δ121 = -100
-        ("SKU1", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES = +100
+        ("SKU1", "121"): {"stock": 1100, "disponible": 100, "predespacho": 0},  # Δ121 = -100
+        ("SKU1", "VES"): {"stock": 1200, "disponible": 200, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES = +100
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -308,9 +316,9 @@ def test_ingreso_ves_externo_caida_simultanea_40_y_121(tmp_path):
 
     prev = _prev(baseline)
     stock_actual = {
-        ("SKU1", "40"): {"stock": 50, "predespacho": 0},   # Δ40 = -50
-        ("SKU1", "121"): {"stock": 50, "predespacho": 0},  # Δ121 = -50
-        ("SKU1", "VES"): {"stock": 200, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES = +100
+        ("SKU1", "40"): {"stock": 1050, "disponible": 50, "predespacho": 0},   # Δ40 = -50
+        ("SKU1", "121"): {"stock": 1050, "disponible": 50, "predespacho": 0},  # Δ121 = -50
+        ("SKU1", "VES"): {"stock": 1200, "disponible": 200, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES = +100
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -326,7 +334,7 @@ def test_ingreso_ves_externo_ves_baja_no_dispara(tmp_path):
 
     prev = _prev(baseline)
     stock_actual = {
-        ("SKU1", "VES"): {"stock": 100, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "VES"): {"stock": 1100, "disponible": 100, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -353,8 +361,8 @@ def test_ingreso_ves_externo_res_cum(tmp_path):
     # res_int = 140 < 150 (no dispara por intervalo).
     # res_cum = (240-100) - max(0,-(160-200)) = 140 - 40 = 100 < 150 (no dispara por acumulado).
     stock_actual = {
-        ("SKU1", "40"): {"stock": 160, "predespacho": 0},
-        ("SKU1", "VES"): {"stock": 240, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "40"): {"stock": 1160, "disponible": 160, "predespacho": 0},
+        ("SKU1", "VES"): {"stock": 1240, "disponible": 240, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -375,7 +383,7 @@ def test_ingreso_apt_dispara_cum_only(tmp_path):
 
     prev_items = [_item("SKU1", "40", 180, 0)]
     prev = _prev(prev_items)
-    stock_actual = {("SKU1", "40"): {"stock": 220, "predespacho": 0}}
+    stock_actual = {("SKU1", "40"): {"stock": 1220, "disponible": 220, "predespacho": 0}}
 
     alertas = detectar(db, stock_actual, prev)
     ingresos = [a for a in alertas if a.alert_type == "INGRESO_APT"]
@@ -438,9 +446,9 @@ def test_ingreso_ves_externo_dispara_cum_only(tmp_path):
     ]
     prev = _prev(prev_items)
     stock_actual = {
-        ("SKU1", "40"): {"stock": 130, "predespacho": 0},
-        ("SKU1", "VES"): {"stock": 400, "predespacho": 0, "descripcion": "PROD 1"},
-        ("SKU1", "121"): {"stock": 70, "predespacho": 0},
+        ("SKU1", "40"): {"stock": 1130, "disponible": 130, "predespacho": 0},
+        ("SKU1", "VES"): {"stock": 1400, "disponible": 400, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "121"): {"stock": 1070, "disponible": 70, "predespacho": 0},
     }
 
     alertas = detectar(db, stock_actual, prev)
@@ -471,8 +479,8 @@ def test_ingreso_ves_externo_reversion_no_realerta(tmp_path):
 
     prev = _prev(baseline)
     stock_actual = {
-        ("SKU1", "40"): {"stock": 100, "predespacho": 0},
-        ("SKU1", "VES"): {"stock": 350, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES=250, caída40=100 → res_int=150
+        ("SKU1", "40"): {"stock": 1100, "disponible": 100, "predespacho": 0},
+        ("SKU1", "VES"): {"stock": 1350, "disponible": 350, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES=250, caída40=100 → res_int=150
     }
 
     a1 = detectar(db, stock_actual, prev)
@@ -493,7 +501,7 @@ def test_ingreso_ves_externo_dedupe_ventana_activa(tmp_path):
 
     prev = _prev(baseline)
     stock_actual = {
-        ("SKU1", "VES"): {"stock": 300, "predespacho": 0, "descripcion": "PROD 1"},
+        ("SKU1", "VES"): {"stock": 1300, "disponible": 300, "predespacho": 0, "descripcion": "PROD 1"},
     }
 
     a1 = detectar(db, stock_actual, prev, dedupe_ventana_segundos=3600)
@@ -517,8 +525,8 @@ def test_envio_ves_121_via_ejecutar_check(tmp_path):
 
     prev = _prev(baseline)  # VES=200, 121=100
     stock_actual = {
-        ("SKU1", "VES"): {"stock": 100, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES=-100 (salida)
-        ("SKU1", "121"): {"stock": 200, "predespacho": 0, "descripcion": "PROD 1"},  # Δ121=+100 (entrada), ratio=1.0
+        ("SKU1", "VES"): {"stock": 1100, "disponible": 100, "predespacho": 0, "descripcion": "PROD 1"},  # ΔVES=-100 (salida)
+        ("SKU1", "121"): {"stock": 1200, "disponible": 200, "predespacho": 0, "descripcion": "PROD 1"},  # Δ121=+100 (entrada), ratio=1.0
     }
 
     settings = _settings_simple()

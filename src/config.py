@@ -58,6 +58,9 @@ class Settings(BaseSettings):
 
     # ── Umbrales de predespacho alto por almacén ─────────────────────
     umbral_predespacho_ves: int = Field(150, ge=0)
+    # SIN EFECTO en 121: "predespacho" no es campo válido en 121 según
+    # CAMPOS_VALIDOS_POR_ALMACEN y PREDESPACHO_ALTO/QUEBRE se suprimen.
+    # Se conserva por compatibilidad con .env existentes.
     umbral_predespacho_inspeccion: int = Field(100, ge=0)
     umbral_predespacho_apt: int = Field(200, ge=0)
 

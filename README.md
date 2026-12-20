@@ -8,8 +8,9 @@ baseline y detecta:
 - **Transferencias reales**: INSPECCION(121) → VES y APT(40) → VES, con
   **umbrales híbridos** (absoluto + porcentual) y correlación de ratio
   0.7–1.3 entre origen y destino.
-- **Alertas predespacho**: stock alto en VES/INSPECCION/APT, y predespacho >
-  stock (riesgo de quiebre).
+- **Alertas predespacho**: predespacho alto en VES/APT y quiebre cuando
+  Disponible == 0 y predespacho > 0 (en 121 `predespacho` no es campo válido:
+  estas señales se suprimen por la tabla `CAMPOS_VALIDOS_POR_ALMACEN`).
 
 Histórico completo en SQLite. **App de bandeja del sistema** (system tray)
 con ventana de alertas a demanda, badge de no leídas y cierre ordenado.
@@ -127,7 +128,7 @@ absoluta del `start.vbs`).
 
 - **Click izquierdo** / `Ver movimientos significativos`: transferencias detectadas
   (filtrables por 24h, 7d o todo).
-- `Ver existencias en almacén 121`: último snapshot filtrado por almacén. Para el almacén 121 incluye referencia comparativa: Disponible VES y Predespacho VES del mismo SKU (útil para evaluar transferencias).
+- `Ver existencias en almacén 121`: último snapshot filtrado por almacén. Columnas: SKU, Descripción, UM, Disponible, Disponible VES y Predesp. VES (las referencias VES muestran "—" si el SKU no existe en VES; `stock` no es campo válido y no se muestra). Para VES/40: SKU, Descripción, UM, Disponible, Predespacho.
 - `Mini panel`: ventana rápida (400x300) con estado del scheduler, no leídas,
   últimas 5 alertas y accesos a alertas / movimientos / existencias.
 - `Activar con Windows`: checkable. Escribe (o borra) en `HKCU\...\Run` (sin
@@ -152,36 +153,92 @@ Cerrar la ventana (X) la oculta (withdraw), no la cierra. La app sigue en bandej
 
 ### Comportamiento de alertas
 
-- **Transferencia**: se detecta por movimiento entre snapshots o por cruce
-  acumulado contra baseline (umbrales híbridos absoluto + porcentual,
-  correlación 0.7–1.3). Incluye `ENVIO_VES_121` (VES → 121, envío a inspección).
-  Un movimiento persistente no se re-alerta; uno nuevo sí.
-- **Ingreso APT** (`INGRESO_APT`): SKU presente en almacén "40" cuyo stock
-  sube contra el previo o contra el baseline (umbral híbrido absoluto +
-  porcentual de la base 40). Genera toast + sonido.
+- **Transferencia**: se detecta por movimiento de **disponible** entre
+  snapshots o por cruce acumulado contra baseline (umbrales híbridos absoluto
+  + porcentual, correlación 0.7–1.3). Incluye `ENVIO_VES_121` (VES → 121,
+  envío a inspección). Un movimiento persistente no se re-alerta; uno nuevo sí.
+- **Ingreso APT** (`INGRESO_APT`): SKU presente en almacén "40" cuyo
+  **disponible** sube contra el previo o contra el baseline (umbral híbrido
+  absoluto + porcentual de la base 40). Genera toast + sonido.
 - **Ingreso VES externo** (`INGRESO_VES_EXTERNO`): SKU presente en almacén
-  "VES" cuyo incremento neto no se explica por caídas en 40 y/o 121
-  (residual = ΔVES − máx(0, −Δ40) − máx(0, −Δ121), mismo criterio contra el
-  baseline). Si el incremento de VES se explica totalmente por una caída en
-  40 o 121 (merma interna), no alerta. Genera toast + sonido.
+  "VES" cuyo incremento neto de **disponible** no se explica por caídas de
+  disponible en 40 y/o 121 (residual = ΔD_VES − máx(0, −ΔD_40) −
+  máx(0, −ΔD_121), mismo criterio contra el baseline). Si el incremento de
+  VES se explica totalmente por una caída en 40 o 121 (merma interna), no
+  alerta. Genera toast + sonido.
 - **ENVÍO VES→121** (`ENVIO_VES_121`): origen VES, destino 121 (inspección).
   Se detecta como transferencia (origen VES → destino 121) pero **no genera
   toast** (solo registro/log). Alimenta la vista "Permanencia en 121".
-- **Predespacho alto**: solo en cruce (predespacho supera umbral y antes no).
+- **Predespacho alto** (`PREDESPACHO_ALTO`): solo en cruce (predespacho supera
+  umbral y antes no), únicamente en almacenes donde `predespacho` es campo
+  válido (VES/40). En 121 se suprime aunque se configure umbral.
   Por defecto **no genera toast** (solo tabla y badge); configurable con
   `S1_NOTIFICAR_PREDESPACHO_ALTO=true`.
-- **Quiebre** (predespacho > stock): solo en cruce; genera toast + sonido.
+- **Quiebre** (`PRED_DESPACHO_QUEBRE`): **cambio semántico** — se dispara en
+  cruce cuando `disponible == 0 AND predespacho > 0` (incluye el borde
+  `P == S`, todo comprometido sin déficit; `S == 0, P == 0` no alerta; no es
+  equivalente a la vieja `P > S` por el clamp). Solo en VES/40; en 121 se
+  suprime. Genera toast + sonido.
 - **Cap de toasts**: `S1_MAX_TOASTS_POR_CICLO` limita los toasts por ciclo; si
   se supera, se envía un resumen "N alertas más". Sonido una sola vez por ciclo.
 - **Retención de snapshots**: `S1_RETENCION_DIAS` purga snapshots antiguos
   (siempre conserva el último; 0 = sin purga).
-- `disponible`: se lee de la columna DISPONIBLE del XLS; fallback
-  `max(0, stock - predespacho)`.
+- `disponible`: se lee de la columna DISPONIBLE del XLS. Regla única de
+  derivación: si la columna existe y la celda es numérica se suma el valor
+  real por SKU/almacén; si falta la columna o alguna celda no es utilizable se
+  acumulan S y P crudos y se deriva **una sola vez** al final
+  `D = max(0, ΣS − ΣP)` (sin clamp por fila). En 121 el fallback es ruidoso:
+  `logger.warning` por SKU/almacén (el XLS real trae DISPONIBLE completo) y el
+  SKU no se omite.
+- `stock`: se parsea y persiste solo para derivación/trazabilidad; **no es
+  campo válido** en ningún almacén y no participa en señales ni se muestra.
+- **Columnas legacy de alertas**: `stock_actual` guarda el DISPONIBLE del
+  almacén relevante (origen en transferencias, destino en ingresos, almacén
+  en predespacho/quiebre); `delta_stock_*` guarda la variación de DISPONIBLE.
+  Las alertas históricas previas al cambio guardan stock: no se migran ni
+  reetiquetan (por eso los encabezados de deltas son genéricos "Variación…").
+  En transferencias `predespacho_valor` = predespacho del origen si es campo
+  válido allí (0 en origen 121); en ingresos siempre 0.
 - **Logging**: `data/app.log` (app) y `data/notificaciones.log` (una línea por
   alerta notificada).
 - **Instancia única**: mutex (Windows) / lockfile (no-Windows) para evitar
   múltiples procesos. **Autostart**: registro `HKCU\...\Run` con `wscript.exe`
   ejecutando `start.vbs` (arranque silencioso).
+
+### Campos válidos por almacén
+
+Fuente única de verdad: `src/models.py` → `CAMPOS_VALIDOS_POR_ALMACEN`
+(toda decisión de lógica o UI consulta la tabla o helpers que delegan en ella).
+
+| Almacén | Campos válidos | Notas |
+|---|---|---|
+| `121` (INSPECCION) | `disponible` | `predespacho` inválido → sin `PREDESPACHO_ALTO`/`QUEBRE`; referencias VES en la vista |
+| `VES` | `disponible`, `predespacho` | el más importante |
+| `40` (APT) | `disponible`, `predespacho` | |
+| Desconocido | — | conservador: sin señales ni campos de negocio |
+
+- `stock` NO es campo válido en ningún almacén (solo se parsea/persiste para
+  derivación y trazabilidad; no se muestra en existencias/histórico).
+- **Deploy sobre datos históricos**: los snapshots/baselines previos traen
+  `disponible` fabricado con el fallback viejo (`max(0, stock − pred)`). El
+  primer ciclo post-cambio compara `disponible` real vs fabricado y puede
+  disparar señales espurias o sesgar acumulados hasta re-sembrar.
+  **Ejecutar "Resetear baseline"** (menú de bandeja `Más ▸ Resetear baseline`)
+  tras desplegar este cambio para re-sembrar con valores de disponible reales.
+
+## Riesgos aceptados
+
+- **Predespacho móvil (riesgo E)**: como las señales se calculan sobre
+  `disponible` y `disponible = stock − predespacho` (aprox.), un cambio de
+  predespacho SIN movimiento físico puede disparar señales falsas o enmascarar
+  reales:
+  - `121` P:0→300 y `VES` P:300→0 con stock constante ⇒ transferencia falsa
+    con ratio 1.0;
+  - cancelación de compromiso en `40` con stock constante ⇒ `INGRESO_APT` falso;
+  - incremento de P sin stock-out hasta `disponible == 0` ⇒ `PRED_DESPACHO_QUEBRE`;
+  - el residual de `INGRESO_VES_EXTERNO` puede quedar enmascarado.
+  Se acepta sin guard por decisión explícita del usuario; los tests
+  (`tests/test_campos_validos.py`) documentan estos comportamientos.
 
 ## Variables de entorno (prefijo `S1_`)
 
@@ -205,7 +262,7 @@ Copiá `.env.example` a `.env` y ajustá:
 | `S1_UMBRAL_INGRESO_VES_ABS` | 150 | Umbral absoluto ingreso VES externo |
 | `S1_UMBRAL_INGRESO_VES_PCT` | 0.20 | Umbral porcentual ingreso VES externo (fracción base VES) |
 | `S1_UMBRAL_PREDESPACHO_VES` | 150 | Predespacho alto en VES |
-| `S1_UMBRAL_PREDESPACHO_INSPECCION` | 100 | Predespacho alto en INSPECCION |
+| `S1_UMBRAL_PREDESPACHO_INSPECCION` | 100 | **SIN EFECTO** en 121: `predespacho` no es campo válido allí y la señal se suprime por la tabla |
 | `S1_UMBRAL_PREDESPACHO_APT` | 200 | Predespacho alto en APT |
 | `S1_CHECK_INTERVAL_SECONDS` | 600 | Intervalo de chequeo (segundos; 600 = 10 min, 300 = 5 min) |
 | `S1_NOTIFICAR_PREDESPACHO_ALTO` | false | ¿Toast para predespacho alto? |
@@ -253,6 +310,10 @@ muestra los ciclos de inspección del almacén 121:
 - Un movimiento que ocurre y revierte entre dos muestras no es detectable.
 - Predespacho alto preexistente al sembrar no genera alerta (visible en el
   snapshot/histórico y en la vista del almacén; alertará en un cruce futuro).
+- En 121 `S1_UMBRAL_PREDESPACHO_INSPECCION` se conserva por compatibilidad
+  pero no tiene efecto (ver §Campos válidos por almacén).
+- Alerta `PRED_DESPACHO_QUEBRE`: cambio semántico de `P > S` a
+  `disponible == 0 AND predespacho > 0` (incluye P == S; S=0,P=0 no alerta).
 - "Ver movimientos" muestra transferencias; quiebre/predespacho quedan en
   "Ver alertas".
 - El residual de `INGRESO_VES_EXTERNO` es una heurística: se asume que una

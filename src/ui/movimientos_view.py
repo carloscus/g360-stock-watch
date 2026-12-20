@@ -16,10 +16,30 @@ from src.services import consultas
 from src.config import Settings
 from src.ui.orden_tabla import (
     clave_ordenable,
+    formatear_celda,
     ordenar_filas,
     siguiente_orden,
     texto_encabezado,
 )
+
+# Encabezados de deltas genéricos ("Variación"): las filas históricas guardan
+# stock y las nuevas disponible, así que no se puede rotular "Disponible".
+ENCABEZADOS_MOVIMIENTOS = {
+    "hora": "Hora",
+    "sku": "SKU",
+    "descripcion": "Descripción",
+    "origen_destino": "Origen → Destino",
+    "delta_o": "Variación origen",
+    "delta_d": "Variación destino",
+    "ratio": "Ratio",
+    "predespacho": "Predespacho",
+}
+
+ANCHOS_MOVIMIENTOS = {
+    "hora": 130, "sku": 80, "descripcion": 240,
+    "origen_destino": 160, "delta_o": 110, "delta_d": 110,
+    "ratio": 80, "predespacho": 100,
+}
 
 
 class MovimientosView(tk.Toplevel):
@@ -70,21 +90,8 @@ class MovimientosView(tk.Toplevel):
             "delta_o", "delta_d", "ratio", "predespacho",
         )
         self.tree = ttk.Treeview(self, columns=self._columnas, show="headings")
-        self._encabezados = {
-            "hora": "Hora",
-            "sku": "SKU",
-            "descripcion": "Descripción",
-            "origen_destino": "Origen → Destino",
-            "delta_o": "Δ Origen",
-            "delta_d": "Δ Destino",
-            "ratio": "Ratio",
-            "predespacho": "Predespacho",
-        }
-        self._anchos = {
-            "hora": 130, "sku": 80, "descripcion": 240,
-            "origen_destino": 160, "delta_o": 100, "delta_d": 100,
-            "ratio": 80, "predespacho": 100,
-        }
+        self._encabezados = ENCABEZADOS_MOVIMIENTOS
+        self._anchos = ANCHOS_MOVIMIENTOS
         for col in self._columnas:
             self.tree.heading(
                 col,
@@ -119,7 +126,9 @@ class MovimientosView(tk.Toplevel):
         """
         if col == "hora":
             return lambda f: f.get("timestamp", "")
-        if col in ("delta_o", "delta_d", "ratio", "predespacho"):
+        if col == "predespacho":
+            return lambda f: f.get("predespacho")
+        if col in ("delta_o", "delta_d", "ratio"):
             return lambda f: f.get(col, 0)
         if col == "origen_destino":
             return lambda f: f"{f.get('origen', '')} → {f.get('destino', '')}"
@@ -158,7 +167,8 @@ class MovimientosView(tk.Toplevel):
                         f.get("delta_o", 0),
                         f.get("delta_d", 0),
                         f.get("ratio", 0),
-                        f.get("predespacho", 0),
+                        # None (origen sin predespacho válido, ej. 121) -> "—"
+                        formatear_celda(f.get("predespacho")),
                     ),
                 )
         else:

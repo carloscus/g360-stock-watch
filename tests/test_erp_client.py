@@ -120,6 +120,56 @@ def test_fusiona_disponible():
     assert resultado2["VES"]["SKU1"]["disponible"] == 14
 
 
+def test_fusiona_disponible_mixto_derivado_mas_real_deriva_post_suma():
+    """Regla F: si A no tiene disponible real y B sí => derivar max(0, ΣS−ΣP).
+
+    No se suma derivado_a + real_b (el clamp de A enmascararía el déficit).
+    """
+    # A sin clave "disponible" (faltante real), S=10 P=30 -> derivado 0.
+    a_sin = {"VES": {"SKU1": {"stock": 10, "predespacho": 30, "descripcion": "D"}}}
+    b = {
+        "VES": {"SKU1": {"stock": 100, "predespacho": 0, "disponible": 100, "descripcion": "D"}},
+    }
+    resultado = _fusionar(a_sin, b)
+    assert resultado["VES"]["SKU1"]["stock"] == 110
+    assert resultado["VES"]["SKU1"]["predespacho"] == 30
+    assert resultado["VES"]["SKU1"]["disponible"] == 80  # max(0, 110 - 30)
+    assert "_disponible_derivado" not in resultado["VES"]["SKU1"]
+
+    # Variante: A trae disponible derivado por el parser (sentinel) -> tampoco
+    # se suma como real.
+    a_derivado = {
+        "VES": {
+            "SKU1": {
+                "stock": 10, "predespacho": 30, "disponible": 0,
+                "_disponible_derivado": True, "descripcion": "D",
+            }
+        }
+    }
+    resultado_derivado = _fusionar(a_derivado, b)
+    assert resultado_derivado["VES"]["SKU1"]["disponible"] == 80
+
+
+def test_fusiona_disponible_real_y_faltante():
+    """Real en A + faltante en B => derivar post-suma (no real_a + derivado_b)."""
+    a = {"VES": {"SKU1": {"stock": 50, "predespacho": 10, "disponible": 70, "descripcion": "D"}}}
+    b = {"VES": {"SKU1": {"stock": 40, "predespacho": 60, "descripcion": "D"}}}
+    resultado = _fusionar(a, b)
+    assert resultado["VES"]["SKU1"]["stock"] == 90
+    assert resultado["VES"]["SKU1"]["predespacho"] == 70
+    assert resultado["VES"]["SKU1"]["disponible"] == 20  # max(0, 90 - 70)
+
+
+def test_fusiona_disponible_faltante_en_ambos():
+    """Faltante en A y en B => derivar post-suma una sola vez."""
+    a = {"VES": {"SKU1": {"stock": 30, "predespacho": 10, "descripcion": "D"}}}
+    b = {"VES": {"SKU1": {"stock": 20, "predespacho": 25, "descripcion": "D"}}}
+    resultado = _fusionar(a, b)
+    assert resultado["VES"]["SKU1"]["stock"] == 50
+    assert resultado["VES"]["SKU1"]["predespacho"] == 35
+    assert resultado["VES"]["SKU1"]["disponible"] == 15  # max(0, 50 - 35)
+
+
 def test_erp_client_error_vacia():
     settings = Settings(source1_url="http://x", source2_url="http://y")
     cliente = ERPClient(settings)

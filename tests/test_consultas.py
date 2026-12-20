@@ -14,13 +14,13 @@ def _crear_db_tmp(tmp_path) -> Database:
     return db
 
 
-def _item(sku, almacen, stock, predespacho=0, descripcion="ITEM") -> StockItem:
+def _item(sku, almacen, stock, predespacho=0, descripcion="ITEM", disponible=None) -> StockItem:
     return StockItem(
         sku=sku,
         almacen=almacen,
         stock=stock,
         predespacho=predespacho,
-        disponible=stock,
+        disponible=stock if disponible is None else disponible,
         descripcion=descripcion,
         um="UND",
     )
@@ -137,10 +137,10 @@ def test_existencias_incluir_referencia_ves_sku_en_ves_y_121(tmp_path):
     assert filas[0]["disponible_ves"] == 500
     assert filas[0]["predespacho_ves"] == 300
 
-    # SKU_Y: no tiene VES, valores 0
+    # SKU_Y: no existe en VES -> None (la UI muestra "—", no se inventa 0)
     assert filas[1]["sku"] == "SKU_Y"
-    assert filas[1]["disponible_ves"] == 0
-    assert filas[1]["predespacho_ves"] == 0
+    assert filas[1]["disponible_ves"] is None
+    assert filas[1]["predespacho_ves"] is None
 
 
 def test_existencias_incluir_referencia_ves_default_false_sin_nuevas_claves(tmp_path):
@@ -163,7 +163,7 @@ def test_existencias_incluir_referencia_ves_default_false_sin_nuevas_claves(tmp_
 
 
 def test_existencias_incluir_referencia_ves_solo_ves_sin_121(tmp_path):
-    """Si 121 no tiene SKU que también esté en VES, valores son 0."""
+    """Si el SKU de 121 no está en VES, las referencias VES son None."""
     db = _crear_db_tmp(tmp_path)
     ahora = datetime.now()
     db.guardar_snapshot(
@@ -178,8 +178,8 @@ def test_existencias_incluir_referencia_ves_solo_ves_sin_121(tmp_path):
     assert ts == ahora.isoformat()
     assert len(filas) == 1
     assert filas[0]["sku"] == "SKU_A"
-    assert filas[0]["disponible_ves"] == 0
-    assert filas[0]["predespacho_ves"] == 0
+    assert filas[0]["disponible_ves"] is None
+    assert filas[0]["predespacho_ves"] is None
 
 
 def test_timestamp_devuelto_es_el_ultimo(tmp_path):

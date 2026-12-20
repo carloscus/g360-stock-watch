@@ -62,7 +62,8 @@ def _mensaje_alerta(alerta: Alert) -> str:
     if alerta.predespacho_valor:
         partes.append(f"Predespacho: {alerta.predespacho_valor}")
     if alerta.stock_actual:
-        partes.append(f"Stock: {alerta.stock_actual}")
+        # stock_actual ahora es el DISPONIBLE del almacén relevante.
+        partes.append(f"Disponible: {alerta.stock_actual}")
     if alerta.umbral_usado:
         partes.append(f"Umbral: {alerta.umbral_usado}")
     return " | ".join(partes)

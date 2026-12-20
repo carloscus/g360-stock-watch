@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Iterable
 
 from src.database import Database
+from src.models import campo_valido
 
 TIPOS_MOVIMIENTO = ("TRANSFERENCIA_INSPECCION_VES", "TRANSFERENCIA_APT_VES")
 # SIN CAMBIOS: MovimientosView sigue mostrando solo transferencias.
@@ -66,17 +67,25 @@ def obtener_movimientos(
         delta_o = f.get("delta_stock_origen", 0) or 0
         delta_d = f.get("delta_stock_destino", 0) or 0
         ratio = round(delta_d / delta_o, 2) if delta_o else 0.0
+        origen = f.get("almacen_origen", "")
+        # None = la fila no tiene predespacho valido en su origen (ej. 121);
+        # la UI lo muestra como "—" (no se inventa 0).
+        predespacho = (
+            (f.get("predespacho_valor", 0) or 0)
+            if campo_valido(origen, "predespacho")
+            else None
+        )
         resultado.append(
             {
                 "timestamp": f.get("timestamp", ""),
                 "sku": f.get("sku", ""),
                 "descripcion": f.get("descripcion", ""),
-                "origen": f.get("almacen_origen", ""),
+                "origen": origen,
                 "destino": f.get("almacen_destino", ""),
                 "delta_o": delta_o,
                 "delta_d": delta_d,
                 "ratio": ratio,
-                "predespacho": f.get("predespacho_valor", 0) or 0,
+                "predespacho": predespacho,
             }
         )
     return resultado
@@ -94,7 +103,9 @@ def obtener_existencias(
     Búsqueda case-insensitive en sku/descripcion.
 
     Cuando `incluir_referencia_ves=True`: se agrega referencia VES al mismo SKU
-    del último snapshot, con campo `disponible_ves` y `predespacho_ves` (0 si no existe).
+    del último snapshot, con campo `disponible_ves` y `predespacho_ves`.
+    Si el SKU no existe en VES, ambos campos son None (la UI muestra "—");
+    un cero real en VES se devuelve como 0.
     """
     filas = db.obtener_ultimo_snapshot()
     timestamp = db.obtener_ultimo_timestamp() or ""
@@ -124,9 +135,13 @@ def obtener_existencias(
         fila_resultado = dict(f)  # Copia la fila filtrada
         if incluir_referencia_ves:
             sku = f.get("sku", "")
-            ref = mapa_ves.get(sku, {"disponible_ves": 0, "predespacho_ves": 0})
-            fila_resultado["disponible_ves"] = ref["disponible_ves"]
-            fila_resultado["predespacho_ves"] = ref["predespacho_ves"]
+            ref = mapa_ves.get(sku)
+            if ref is None:
+                fila_resultado["disponible_ves"] = None
+                fila_resultado["predespacho_ves"] = None
+            else:
+                fila_resultado["disponible_ves"] = ref["disponible_ves"]
+                fila_resultado["predespacho_ves"] = ref["predespacho_ves"]
         resultado.append(fila_resultado)
         if len(resultado) >= limit:
             break

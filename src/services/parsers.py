@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from src.services.xls_fallback import leer_xls
 
@@ -200,6 +200,22 @@ def detectar_columna_categoria(filas: list[list]) -> int | None:
     return max(conteo, key=lambda i: (conteo[i], -i))
 
 
+@dataclass
+class _EstadoParseo:
+    """Estado mutable mientras se acumulan filas del reporte por SKU/almacén."""
+
+    resultado: dict[str, dict[str, dict]] = field(default_factory=dict)
+    disponible_real: dict[tuple[str, str], int] = field(default_factory=dict)
+    sin_disponible: set[tuple[str, str]] = field(default_factory=set)
+    ultimo_sku: str = ""
+    ultima_desc: str = ""
+    linea: str = ""
+    grupo: str = ""
+    tipo: str = ""
+    familia: str = ""
+    um: str = ""
+
+
 def parsear_stock_desde_xls(ruta: str) -> dict[str, dict[str, dict]]:
     """Parsea un archivo XLS/XLSX y retorna {almacen: {sku: {datos}}}."""
     filas = leer_xls(ruta)
@@ -221,118 +237,159 @@ def parsear_stock_desde_xls(ruta: str) -> dict[str, dict[str, dict]]:
     if col_categoria is None:
         col_categoria = COLUMNA_CATEGORIA
 
-    resultado: dict[str, dict[str, dict]] = {}
-    ultimo_sku = ""
-    ultima_desc = ""
-
-    linea_actual = ""
-    grupo_actual = ""
-    tipo_actual = ""
-    familia_actual = ""
-    um_actual = ""
-
     tiene_categorias = _detectar_formato_con_categorias(filas, col_categoria)
-
+    estado = _EstadoParseo()
     if tiene_categorias:
         for fila in filas:
             if len(fila) > col_categoria:
                 cell = str(fila[col_categoria] or "").strip()
                 if _es_fila_categoria(cell):
-                    (
-                        linea_actual,
-                        grupo_actual,
-                        tipo_actual,
-                        familia_actual,
-                    ) = _extraer_categorias(
-                        cell, linea_actual, grupo_actual, tipo_actual, familia_actual
-                    )
+                    _aplicar_categoria(estado, cell)
 
     ancho = columnas.ancho_minimo
+    # Regla F (única): por (almacén, sku) si TODAS las filas traen DISPONIBLE
+    # numérico se suma el valor real; si alguna falta o no es utilizable se
+    # acumulan S y P crudos y se deriva UNA vez al final D = max(0, ΣS − ΣP).
+    # Nada de clamp por fila.
     for fila in filas[columnas.fila_datos :]:
-        if len(fila) < ancho:
-            continue
+        _acumular_fila(estado, fila, columnas, col_categoria, tiene_categorias, ancho)
 
-        if tiene_categorias and len(fila) > col_categoria:
-            cell = str(fila[col_categoria] or "").strip()
-            if _es_fila_categoria(cell):
-                (
-                    linea_actual,
-                    grupo_actual,
-                    tipo_actual,
-                    familia_actual,
-                ) = _extraer_categorias(
-                    cell, linea_actual, grupo_actual, tipo_actual, familia_actual
-                )
+    _resolver_disponibles(
+        estado.resultado, estado.disponible_real, estado.sin_disponible
+    )
+    return estado.resultado
 
-        raw_sku = str(fila[columnas.sku] or "").strip().lstrip("'")
-        sku_mayus = raw_sku.upper()
 
-        if sku_mayus in PALABRAS_TOTAL:
-            ultimo_sku = ""
-            continue
+def _aplicar_categoria(estado: _EstadoParseo, cell: str) -> None:
+    (estado.linea, estado.grupo, estado.tipo, estado.familia) = _extraer_categorias(
+        cell, estado.linea, estado.grupo, estado.tipo, estado.familia
+    )
 
-        if raw_sku and sku_mayus not in PALABRAS_SALTAR:
-            ultimo_sku = raw_sku
-            ultima_desc = str(fila[columnas.descripcion] or "").strip()
 
-        if not ultimo_sku:
-            continue
+def _leer_stock_pred(fila: list, columnas: ColumnasReporte) -> tuple[int, int] | None:
+    """Lee STOCK y PREDESPACHO de la fila; None si no son parseables."""
+    stock_crudo = str(fila[columnas.stock] or "0").strip()
+    pred_crudo = str(fila[columnas.predespacho] or "0").strip()
+    try:
+        stock = int(float(stock_crudo.replace(",", "")))
+        predespacho = int(float(pred_crudo.replace(",", ""))) if pred_crudo else 0
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return stock, predespacho
 
-        almacen = str(fila[columnas.almacen] or "").strip().upper()
-        if not almacen:
-            continue
 
-        um_actual = str(fila[columnas.um] or "").strip()
+def _asegurar_sku(
+    estado: _EstadoParseo, almacen_datos: dict[str, dict], sku: str
+) -> dict:
+    """Crea el dict acumulado del SKU si es su primera fila en el almacén."""
+    if sku not in almacen_datos:
+        almacen_datos[sku] = {
+            "stock": 0,
+            "predespacho": 0,
+            "disponible": 0,
+            "descripcion": estado.ultima_desc,
+            "um": estado.um,
+            "linea": estado.linea,
+            "grupo": estado.grupo,
+            "tipo": estado.tipo,
+            "familia": estado.familia,
+        }
+    return almacen_datos[sku]
 
-        stock_crudo = str(fila[columnas.stock] or "0").strip()
-        pred_crudo = str(fila[columnas.predespacho] or "0").strip()
 
-        try:
-            stock = int(float(stock_crudo.replace(",", "")))
-            predespacho = int(float(pred_crudo.replace(",", ""))) if pred_crudo else 0
-        except (ValueError, TypeError, AttributeError):
-            continue
+def _acumular_fila(
+    estado: _EstadoParseo,
+    fila: list,
+    columnas: ColumnasReporte,
+    col_categoria: int,
+    tiene_categorias: bool,
+    ancho: int,
+) -> None:
+    """Procesa una fila de datos: categorías, SKU, S/P y celda DISPONIBLE."""
+    if len(fila) < ancho:
+        return
+    if tiene_categorias and len(fila) > col_categoria:
+        cell = str(fila[col_categoria] or "").strip()
+        if _es_fila_categoria(cell):
+            _aplicar_categoria(estado, cell)
 
-        almacen_datos = resultado.setdefault(almacen, {})
-        if ultimo_sku not in almacen_datos:
-            almacen_datos[ultimo_sku] = {
-                "stock": 0,
-                "predespacho": 0,
-                "disponible": 0,
-                "descripcion": ultima_desc,
-                "um": um_actual,
-                "linea": linea_actual,
-                "grupo": grupo_actual,
-                "tipo": tipo_actual,
-                "familia": familia_actual,
-            }
-        almacen_datos[ultimo_sku]["stock"] += stock
-        almacen_datos[ultimo_sku]["predespacho"] += predespacho
+    raw_sku = str(fila[columnas.sku] or "").strip().lstrip("'")
+    sku_mayus = raw_sku.upper()
+    if sku_mayus in PALABRAS_TOTAL:
+        estado.ultimo_sku = ""
+        return
+    if raw_sku and sku_mayus not in PALABRAS_SALTAR:
+        estado.ultimo_sku = raw_sku
+        estado.ultima_desc = str(fila[columnas.descripcion] or "").strip()
+    if not estado.ultimo_sku:
+        return
 
-        # Disponible: si la columna existe y la celda no está vacía, usar su valor;
-        # si está vacía, fallback de la fila: max(0, stock - predespacho).
-        # Al acumular (múltiples filas del mismo SKU/almacén) se suma el disponible
-        # cuando la columna existe; si no existe, se recalcula al final tras acumular.
-        if columnas.disponible is not None:
-            raw_disp = str(fila[columnas.disponible] or "").strip() if columnas.disponible < len(fila) else ""
-            if raw_disp:
-                try:
-                    disponible_fila = int(float(raw_disp.replace(",", "")))
-                except (ValueError, TypeError, AttributeError):
-                    disponible_fila = max(0, stock - predespacho)
+    almacen = str(fila[columnas.almacen] or "").strip().upper()
+    if not almacen:
+        return
+    estado.um = str(fila[columnas.um] or "").strip()
+    valores = _leer_stock_pred(fila, columnas)
+    if valores is None:
+        return
+    stock, predespacho = valores
+
+    almacen_datos = estado.resultado.setdefault(almacen, {})
+    datos_sku = _asegurar_sku(estado, almacen_datos, estado.ultimo_sku)
+    datos_sku["stock"] += stock
+    datos_sku["predespacho"] += predespacho
+
+    clave = (almacen, estado.ultimo_sku)
+    disp_celda = _leer_disponible_celda(fila, columnas.disponible)
+    if disp_celda is None:
+        estado.sin_disponible.add(clave)
+    else:
+        estado.disponible_real[clave] = (
+            estado.disponible_real.get(clave, 0) + disp_celda
+        )
+    if estado.um and not datos_sku.get("um"):
+        datos_sku["um"] = estado.um
+
+
+def _leer_disponible_celda(fila: list, col_disponible: int | None) -> int | None:
+    """Valor numérico de la celda DISPONIBLE, o None si falta/no es utilizable."""
+    if col_disponible is None or col_disponible >= len(fila):
+        return None
+    raw = str(fila[col_disponible] or "").strip()
+    if not raw:
+        return None
+    try:
+        return int(float(raw.replace(",", "")))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _resolver_disponibles(
+    resultado: dict[str, dict[str, dict]],
+    disponible_real: dict[tuple[str, str], int],
+    sin_disponible: set[tuple[str, str]],
+) -> None:
+    """Aplica la derivación única post-acumulación y avisa en 121 si deriva.
+
+    En 121 el XLS real trae DISPONIBLE completo; usar la derivación señala
+    datos anómalos, por eso el warning es ruidoso (no se omiten SKUs).
+    """
+    for almacen, skus in resultado.items():
+        for sku, datos in skus.items():
+            clave = (almacen, sku)
+            if clave in sin_disponible:
+                derivado = max(0, datos["stock"] - datos["predespacho"])
+                datos["disponible"] = derivado
+                # Sentinel interno: permite a _fusionar distinguir un valor
+                # real de uno derivado y no sumar derivados como si fueran reales.
+                datos["_disponible_derivado"] = True
+                if almacen == "121":
+                    logger.warning(
+                        "DISPONIBLE ausente/no numerico en almacen 121 sku=%s; "
+                        "se deriva max(0, stock - predespacho)=%d",
+                        sku, derivado,
+                    )
             else:
-                disponible_fila = max(0, stock - predespacho)
-            almacen_datos[ultimo_sku]["disponible"] += disponible_fila
-        else:
-            # Columna ausente: se recalcula tras acumular stock/pred.
-            almacen_datos[ultimo_sku]["disponible"] = max(
-                0, almacen_datos[ultimo_sku]["stock"] - almacen_datos[ultimo_sku]["predespacho"]
-            )
-
-        if um_actual and not almacen_datos[ultimo_sku].get("um"):
-            almacen_datos[ultimo_sku]["um"] = um_actual
-
-    return resultado
+                datos["disponible"] = disponible_real.get(clave, 0)
 
 
 def _detectar_formato_con_categorias(filas: list[list], col: int) -> bool:

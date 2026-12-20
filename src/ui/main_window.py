@@ -65,7 +65,8 @@ COLUMNAS_ALERTAS = [
     ("SKU", 65),
     ("Descripción", 190),
     ("Origen → Destino", 110),
-    ("Delta O/D", 85),
+    # Encabezado genérico: filas históricas guardan stock y las nuevas disponible.
+    ("Variación O/D", 95),
     ("Umbral", 55),
     ("", 60),  # botón Leída
 ]
