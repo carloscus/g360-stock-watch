@@ -8,6 +8,7 @@ próximo chequeo del scheduler.
 
 from __future__ import annotations
 
+import logging
 import os
 import tkinter as tk
 from tkinter import messagebox
@@ -17,6 +18,89 @@ from pydantic import ValidationError
 
 from src.config import Settings
 from src import rutas, autostart
+
+logger = logging.getLogger(__name__)
+
+# Declaración de campos del diálogo a nivel de módulo: única fuente para construir
+# el formulario y para traducir claves crudas a etiquetas humanas en los errores.
+# (etiqueta, clave, tipo, hint)
+CAMPOS_CONFIG = [
+    ("Umbral absoluto INSPECCION→VES (disponible mínimo origen)", "umbral_abs_inspeccion_ves", "int", ""),
+    ("Umbral porcentual INSPECCION→VES (fracción del base origen)", "umbral_pct_inspeccion_ves", "float", "0.0 a 1.0"),
+    ("Umbral absoluto APT→VES (disponible mínimo origen)", "umbral_abs_apt_ves", "int", ""),
+    ("Umbral porcentual APT→VES (fracción del base origen)", "umbral_pct_apt_ves", "float", "0.0 a 1.0"),
+    ("Correlación mínima", "umbral_correlacion_min", "float", "0.0 a 2.0"),
+    ("Correlación máxima", "umbral_correlacion_max", "float", "0.0 a 2.0"),
+    ("Umbral ingreso APT (absoluto, disponible 40)", "umbral_ingreso_apt_abs", "int", ">= 0"),
+    ("Umbral ingreso APT (porcentual, fracción base 40)", "umbral_ingreso_apt_pct", "float", "0.0 a 1.0"),
+    ("Umbral ingreso VES externo (absoluto, disponible VES)", "umbral_ingreso_ves_abs", "int", ">= 0"),
+    ("Umbral ingreso VES externo (porcentual, fracción base VES)", "umbral_ingreso_ves_pct", "float", "0.0 a 1.0"),
+    ("Umbral envío VES→121 (absoluto)", "umbral_envio_ves_121_abs", "int", ">= 0"),
+    ("Umbral envío VES→121 (porcentual)", "umbral_envio_ves_121_pct", "float", "0.0 a 1.0"),
+    ("Umbral predespacho alto VES", "umbral_predespacho_ves", "int", ""),
+    ("Umbral predespacho alto INSPECCION", "umbral_predespacho_inspeccion", "int", "sin efecto: 121 no tiene predespacho válido"),
+    ("Umbral predespacho alto APT", "umbral_predespacho_apt", "int", ""),
+    ("Intervalo de chequeo (segundos)", "check_interval_seconds", "int", "600=10 min, 300=5 min"),
+    ("Máx. toasts por ciclo", "max_toasts_por_ciclo", "int", "0 = sin toasts"),
+    ("Notificar predespacho alto", "notificar_predespacho_alto", "bool", ""),
+    ("Notificaciones nativas de Windows", "toast_nativo", "bool", "requiere reiniciar la app"),
+    ("Retención de snapshots (días)", "retencion_dias", "int", "0 = sin purga"),
+]
+
+ETIQUETAS_CAMPO = {clave: etiqueta for etiqueta, clave, _tipo, _hint in CAMPOS_CONFIG}
+
+
+def _etiqueta_campo(clave: str) -> str:
+    """Etiqueta humana de una clave de Settings (fallback: la propia clave)."""
+    return ETIQUETAS_CAMPO.get(clave, clave)
+
+
+def _mensaje_error_validacion(exc: ValidationError) -> str | None:
+    """Traduce los errores de pydantic a etiquetas humanas cuando el campo es
+    reconocible; None si ninguno lo es (lo maneja el llamador con fallback)."""
+    partes = []
+    for err in exc.errors():
+        loc = err.get("loc") or ()
+        campo = str(loc[0]) if loc else ""
+        etiqueta = ETIQUETAS_CAMPO.get(campo)
+        if etiqueta:
+            partes.append(f"{etiqueta}: {err.get('msg', 'Valor inválido')}")
+    return "; ".join(partes) if partes else None
+
+
+def _validar_rangos(valores: dict) -> str | None:
+    """Valida rangos de negocio antes de pydantic; devuelve mensaje o None.
+
+    Los mensajes usan la etiqueta humana del campo (nunca la clave cruda).
+    """
+    pct_claves = (
+        "umbral_pct_inspeccion_ves",
+        "umbral_pct_apt_ves",
+        "umbral_ingreso_apt_pct",
+        "umbral_ingreso_ves_pct",
+        "umbral_envio_ves_121_pct",
+    )
+    for clave in pct_claves:
+        if clave in valores and not (0.0 <= valores[clave] <= 1.0):
+            return f"El porcentaje de «{_etiqueta_campo(clave)}» debe estar entre 0 y 1."
+
+    if (
+        "umbral_correlacion_min" in valores
+        and "umbral_correlacion_max" in valores
+        and valores["umbral_correlacion_min"] > valores["umbral_correlacion_max"]
+    ):
+        return "La correlación mínima no puede ser mayor que la máxima."
+
+    if "check_interval_seconds" in valores and valores["check_interval_seconds"] < 1:
+        return "El intervalo debe ser >= 1 segundo."
+
+    if "max_toasts_por_ciclo" in valores and valores["max_toasts_por_ciclo"] < 0:
+        return f"«{_etiqueta_campo('max_toasts_por_ciclo')}» debe ser >= 0."
+
+    if "retencion_dias" in valores and valores["retencion_dias"] < 0:
+        return f"«{_etiqueta_campo('retencion_dias')}» debe ser >= 0."
+
+    return None
 
 
 def validar_valores(settings: Settings, valores: dict) -> str | None:
@@ -30,7 +114,12 @@ def validar_valores(settings: Settings, valores: dict) -> str | None:
     try:
         Settings(**{**settings.model_dump(), **valores}, _env_file=None)
     except ValidationError as exc:
-        return str(exc)
+        mensaje = _mensaje_error_validacion(exc)
+        if mensaje is None:
+            # Error sin campo reconocible (p. ej. model_validator): genérico + log.
+            logger.warning("Configuración inválida sin campo reconocible: %s", exc)
+            return "Datos de configuración inválidos."
+        return mensaje
     return None
 
 
@@ -80,29 +169,7 @@ class ConfigDialog(tk.Toplevel):
         canvas.grid(row=0, column=0, sticky="nsew")
         scrollbar.grid(row=0, column=1, sticky="ns")
 
-        # (etiqueta, clave, tipo, hint)
-        campos = [
-            ("Umbral absoluto INSPECCION→VES (stock mínimo origen)", "umbral_abs_inspeccion_ves", "int", ""),
-            ("Umbral porcentual INSPECCION→VES (fracción del base origen)", "umbral_pct_inspeccion_ves", "float", "0.0 a 1.0"),
-            ("Umbral absoluto APT→VES (stock mínimo origen)", "umbral_abs_apt_ves", "int", ""),
-            ("Umbral porcentual APT→VES (fracción del base origen)", "umbral_pct_apt_ves", "float", "0.0 a 1.0"),
-            ("Correlación mínima", "umbral_correlacion_min", "float", "0.0 a 2.0"),
-            ("Correlación máxima", "umbral_correlacion_max", "float", "0.0 a 2.0"),
-            ("Umbral ingreso APT (absoluto, stock 40)", "umbral_ingreso_apt_abs", "int", ">= 0"),
-            ("Umbral ingreso APT (porcentual, fracción base 40)", "umbral_ingreso_apt_pct", "float", "0.0 a 1.0"),
-            ("Umbral ingreso VES externo (absoluto, stock VES)", "umbral_ingreso_ves_abs", "int", ">= 0"),
-            ("Umbral ingreso VES externo (porcentual, fracción base VES)", "umbral_ingreso_ves_pct", "float", "0.0 a 1.0"),
-            ("Umbral envío VES→121 (absoluto)", "umbral_envio_ves_121_abs", "int", ">= 0"),
-            ("Umbral envío VES→121 (porcentual)", "umbral_envio_ves_121_pct", "float", "0.0 a 1.0"),
-            ("Umbral predespacho alto VES", "umbral_predespacho_ves", "int", ""),
-            ("Umbral predespacho alto INSPECCION", "umbral_predespacho_inspeccion", "int", "sin efecto: 121 no tiene predespacho válido"),
-            ("Umbral predespacho alto APT", "umbral_predespacho_apt", "int", ""),
-            ("Intervalo de chequeo (segundos)", "check_interval_seconds", "int", "600=10 min, 300=5 min"),
-            ("Máx. toasts por ciclo", "max_toasts_por_ciclo", "int", "0 = sin toasts"),
-            ("Notificar predespacho alto", "notificar_predespacho_alto", "bool", ""),
-            ("Notificaciones nativas de Windows", "toast_nativo", "bool", "requiere reiniciar la app"),
-            ("Retención de snapshots (días)", "retencion_dias", "int", "0 = sin purga"),
-        ]
+        campos = CAMPOS_CONFIG
 
         for i, (etiqueta, clave, tipo, hint) in enumerate(campos):
             tk.Label(inner, text=etiqueta, anchor="w", justify="left").grid(
@@ -159,7 +226,7 @@ class ConfigDialog(tk.Toplevel):
         for clave, ent in self._entradas.items():
             texto = ent.get().strip()
             if not texto:
-                messagebox.showerror("Error", f"El campo {clave} no puede estar vacío.")
+                messagebox.showerror("Error", f"El campo «{_etiqueta_campo(clave)}» no puede estar vacío.")
                 return
             tipo = self._tipos[clave]
             try:
@@ -168,53 +235,21 @@ class ConfigDialog(tk.Toplevel):
                 else:
                     valores[clave] = int(texto)
             except ValueError:
-                messagebox.showerror("Error", f"Valor inválido en {clave}: {texto}")
+                messagebox.showerror("Error", f"Valor inválido en «{_etiqueta_campo(clave)}»: {texto}")
                 return
 
         # Checkboxes booleanos
         for clave, var in self._bool_vars.items():
             valores[clave] = bool(var.get())
 
-        # Validaciones de rango
-        pct_claves = (
-            "umbral_pct_inspeccion_ves",
-            "umbral_pct_apt_ves",
-            "umbral_ingreso_apt_pct",
-            "umbral_ingreso_ves_pct",
-            "umbral_envio_ves_121_pct",
-        )
-        for clave in pct_claves:
-            if clave in valores and not (0.0 <= valores[clave] <= 1.0):
-                messagebox.showerror(
-                    "Error", f"El porcentaje de {clave} debe estar entre 0 y 1."
-                )
-                return
-
-        if (
-            "umbral_correlacion_min" in valores
-            and "umbral_correlacion_max" in valores
-            and valores["umbral_correlacion_min"] > valores["umbral_correlacion_max"]
-        ):
-            messagebox.showerror(
-                "Error", "La correlación mínima no puede ser mayor que la máxima."
-            )
-            return
-
-        if "check_interval_seconds" in valores and valores["check_interval_seconds"] < 1:
-            messagebox.showerror("Error", "El intervalo debe ser >= 1 segundo.")
-            return
-
-        if "max_toasts_por_ciclo" in valores and valores["max_toasts_por_ciclo"] < 0:
-            messagebox.showerror("Error", "max_toasts_por_ciclo debe ser >= 0.")
-            return
-
-        if "retencion_dias" in valores and valores["retencion_dias"] < 0:
-            messagebox.showerror("Error", "retencion_dias debe ser >= 0.")
+        # Validaciones de rango (helper puro; _guardar <80 líneas).
+        error = _validar_rangos(valores)
+        if error is not None:
+            messagebox.showerror("Error", error)
             return
 
         # Validación global vía pydantic (captura umbrales >= 0, dedupe, etc.).
-        # setattr en el siguiente paso hace bypass de pydantic, por eso validamos
-        # antes de escribir .env.
+        # setattr hace bypass de pydantic, por eso validamos antes de escribir .env.
         error = validar_valores(self.settings, valores)
         if error is not None:
             messagebox.showerror("Error de validación", error)
@@ -231,9 +266,7 @@ class ConfigDialog(tk.Toplevel):
         try:
             autostart_activo = autostart.sincronizar(bool(self._var_autostart.get()))
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror(
-                "Error", f"No se pudo cambiar el inicio con Windows: {exc}"
-            )
+            messagebox.showerror("Error", f"No se pudo cambiar el inicio con Windows: {exc}")
             return
 
         estado_autostart = "activado" if autostart_activo else "desactivado"

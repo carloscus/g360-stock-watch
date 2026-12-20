@@ -125,3 +125,78 @@ def texto_encabezado(base: str, activa: bool, asc: bool) -> str:
 def formatear_celda(valor):
     """Valor para celda: None (campo inválido/ausente) -> "—"; 0 real se conserva."""
     return "—" if valor is None else valor
+
+
+# ── helpers canónicos de la revisión de UI (Q-011) ─────────────────────
+
+def formatear_fecha(ts) -> str:
+    """Timestamp ISO -> "dd/mm HH:MM"; inválido -> texto original.
+
+    - None o "" -> "" (fromisoformat(None) lanza TypeError: se captura también)
+    - ISO válido -> "dd/mm HH:MM"
+    - cualquier otro texto -> se devuelve tal cual
+    """
+    if not ts:
+        return ""
+    try:
+        return datetime.fromisoformat(ts).strftime("%d/%m %H:%M")
+    except (ValueError, TypeError):
+        return ts
+
+
+def formatear_cantidad(valor) -> str:
+    """Cantidad para celda: None -> "—"; float entero (12.0) -> "12"; resto str."""
+    if valor is None:
+        return "—"
+    if isinstance(valor, bool):
+        return str(valor)
+    if isinstance(valor, float) and valor.is_integer():
+        return str(int(valor))
+    return str(valor)
+
+
+# Etiquetas cortas legibles por alert_type (única fuente de verdad para
+# main_window, alertas y mini_panel; antes vivía duplicada en main_window).
+ETIQUETAS_TIPO = {
+    "TRANSFERENCIA_INSPECCION_VES": "TRANSF. INSPEC→VES",
+    "TRANSFERENCIA_APT_VES": "TRANSF. APT→VES",
+    "INGRESO_APT": "INGRESO APT(40)",
+    "INGRESO_VES_EXTERNO": "INGRESO VES (ext.)",
+    "ENVIO_VES_121": "ENVÍO VES→121",
+    "PRED_DESPACHO_QUEBRE": "QUIEBRE",
+    "PREDESPACHO_ALTO": "PREDESPACHO ALTO",
+}
+
+_LARGO_ETIQUETA_TIPO = 22
+
+
+def etiqueta_tipo(alert_type) -> str:
+    """Mapea alert_type a etiqueta legible; desconocido se recorta a 22 chars."""
+    if not isinstance(alert_type, str):
+        return ""
+    if alert_type in ETIQUETAS_TIPO:
+        return ETIQUETAS_TIPO[alert_type]
+    if len(alert_type) <= _LARGO_ETIQUETA_TIPO:
+        return alert_type
+    return alert_type[: _LARGO_ETIQUETA_TIPO - 1] + "…"
+
+
+def etiqueta_periodo(periodo: str) -> str:
+    """Etiqueta humana del periodo de filtro: 24h / 7d / todo."""
+    if periodo == "24h":
+        return "Últimas 24 horas"
+    if periodo == "7d":
+        return "Últimos 7 días"
+    return "Todo"
+
+
+def texto_ultima_actualizacion(ts) -> str:
+    """Texto del header "Última actualización:" con fecha canónica dd/mm HH:MM."""
+    if not ts:
+        return "Última actualización: —"
+    return f"Última actualización: {formatear_fecha(ts)}"
+
+
+def texto_vacio_alertas() -> str:
+    """Literal único de estado vacío para tabla de alertas y mini panel."""
+    return "Sin alertas."

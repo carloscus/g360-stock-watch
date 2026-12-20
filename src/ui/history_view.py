@@ -9,6 +9,7 @@ from src.database import Database
 from src.models import campo_valido
 from src.ui.orden_tabla import (
     formatear_celda,
+    formatear_fecha,
     ordenar_filas,
     siguiente_orden,
     texto_encabezado,
@@ -20,13 +21,30 @@ COLUMNAS = (
     "descripcion", "um", "linea", "grupo", "tipo", "familia",
 )
 
+# Columnas numéricas (lista explícita): alineación derecha.
+COLUMNAS_NUMERICAS_HISTORIAL = ("predespacho", "disponible")
+
+
+def _ancla_columna(col: str) -> str:
+    """Ancla de celda: "e" en columnas numéricas, "w" en texto/fechas."""
+    return "e" if col in COLUMNAS_NUMERICAS_HISTORIAL else "w"
+
+
+def _texto_vacio() -> str:
+    """Literal único de estado vacío del histórico."""
+    return "Sin datos para los filtros aplicados."
+
 
 def _valor_celda(fila: dict, col: str):
     """Valor a mostrar en la celda `col` de una fila histórica.
 
     Predespacho muestra "—" cuando el almacén de la fila no lo tiene como
-    campo válido (ej. filas 121); nunca se inventa 0.
+    campo válido (ej. filas 121); nunca se inventa 0. La fecha/hora usa el
+    formato canónico dd/mm HH:MM.
     """
+    if col == "timestamp":
+        ts = fila.get("timestamp")
+        return "—" if ts is None else formatear_fecha(ts)
     if col == "predespacho" and not campo_valido(fila.get("almacen", ""), "predespacho"):
         return "—"
     return formatear_celda(fila.get(col))
@@ -99,7 +117,7 @@ class HistoryView(tk.Toplevel):
                 text=self._encabezados[col],
                 command=lambda c=col: self._ordenar_por(c),
             )
-            self.tree.column(col, width=self._anchos[col], anchor="w")
+            self.tree.column(col, width=self._anchos[col], anchor=_ancla_columna(col))
 
         self.tree.grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
@@ -108,6 +126,10 @@ class HistoryView(tk.Toplevel):
         hscroll = tk.Scrollbar(self, orient="horizontal", command=self.tree.xview)
         hscroll.grid(row=3, column=0, sticky="ew")
         self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=hscroll.set)
+
+        self.lbl_vacio = tk.Label(self, text="", fg="#aaaaaa", bg="#2b2b2b")
+        self.lbl_vacio.grid(row=4, column=0, columnspan=2, pady=4)
+        self.lbl_vacio.grid_remove()
 
         self.grid_rowconfigure(2, weight=1)
 
@@ -155,11 +177,16 @@ class HistoryView(tk.Toplevel):
                 text=texto_encabezado(self._encabezados[col], activa, self._orden_asc),
             )
 
-        for f in filas:
-            self.tree.insert(
-                "", "end",
-                values=tuple(_valor_celda(f, col) for col in self._columnas),
-            )
+        if filas:
+            self.lbl_vacio.grid_remove()
+            for f in filas:
+                self.tree.insert(
+                    "", "end",
+                    values=tuple(_valor_celda(f, col) for col in self._columnas),
+                )
+        else:
+            self.lbl_vacio.configure(text=_texto_vacio())
+            self.lbl_vacio.grid()
 
     def _ordenar_por(self, col: str) -> None:
         """Ordena las filas por `col` y re-pinta el tree."""

@@ -14,7 +14,18 @@ from datetime import datetime, timedelta
 
 from src.database import Database
 from src.services import consultas
-from src.ui.orden_tabla import ordenar_filas, siguiente_orden, texto_encabezado
+from src.ui.orden_tabla import (
+    etiqueta_periodo,
+    formatear_fecha,
+    ordenar_filas,
+    siguiente_orden,
+    texto_encabezado,
+)
+
+
+def _texto_vacio(periodo: str) -> str:
+    """Literal único de estado vacío de permanencias."""
+    return f"Sin permanencias en el periodo ({periodo})."
 
 
 class PermanenciaView(tk.Toplevel):
@@ -52,7 +63,9 @@ class PermanenciaView(tk.Toplevel):
         btn_actualizar = tk.Button(top, text="Actualizar", command=self._cargar)
         btn_actualizar.grid(row=0, column=2, padx=(8, 0))
 
-        self.lbl_periodo = tk.Label(top, text="Todo", anchor="e")
+        self.lbl_periodo = tk.Label(
+            top, text=etiqueta_periodo(self.combo_periodo.get()), anchor="e"
+        )
         self.lbl_periodo.grid(row=0, column=3, padx=(8, 0), sticky="e")
 
         # Tabla de permanencia (sku, descripcion, ingreso, salida, duracion, estado).
@@ -96,14 +109,7 @@ class PermanenciaView(tk.Toplevel):
         self.lbl_vacio.grid(row=4, column=0, columnspan=2, pady=4)
 
     def _actualizar_lbl_periodo(self) -> None:
-        periodo = self.combo_periodo.get()
-        if periodo == "24h":
-            texto = "Últimas 24 horas"
-        elif periodo == "7d":
-            texto = "Últimos 7 días"
-        else:
-            texto = "Todo"
-        self.lbl_periodo.configure(text=texto)
+        self.lbl_periodo.configure(text=etiqueta_periodo(self.combo_periodo.get()))
 
     def _duracion_segundos(self, duracion) -> float | None:
         """Devuelve la duracion en segundos para ordenar; None si no hay duracion.
@@ -156,20 +162,25 @@ class PermanenciaView(tk.Toplevel):
                 ),
             )
 
-        for f in filas:
-            ingreso_fmt = self._fmt_ts(f.get("ingreso", ""))
-            salida_fmt = self._fmt_ts(f.get("salida")) if f.get("salida") else "—"
-            self.tree.insert(
-                "", "end",
-                values=(
-                    f.get("sku", ""),
-                    f.get("descripcion", ""),
-                    ingreso_fmt,
-                    salida_fmt,
-                    f.get("texto", ""),
-                    f.get("estado", ""),
-                ),
-            )
+        if filas:
+            self.lbl_vacio.grid_remove()
+            for f in filas:
+                ingreso_fmt = self._fmt_ts(f.get("ingreso", ""))
+                salida_fmt = self._fmt_ts(f.get("salida")) if f.get("salida") else "—"
+                self.tree.insert(
+                    "", "end",
+                    values=(
+                        f.get("sku", ""),
+                        f.get("descripcion", ""),
+                        ingreso_fmt,
+                        salida_fmt,
+                        f.get("texto", ""),
+                        f.get("estado", ""),
+                    ),
+                )
+        else:
+            self.lbl_vacio.configure(text=_texto_vacio(self.combo_periodo.get()))
+            self.lbl_vacio.grid()
 
     def _ordenar_por(self, col: str) -> None:
         """Ordena las filas por `col` y re-pinta el tree."""
@@ -244,10 +255,5 @@ class PermanenciaView(tk.Toplevel):
 
     @staticmethod
     def _fmt_ts(ts: str) -> str:
-        """Formatea un timestamp ISO a dd/mm HH:MM; '' si vacío/inválido."""
-        if not ts:
-            return ""
-        try:
-            return datetime.fromisoformat(ts).strftime("%d/%m %H:%M")
-        except ValueError:
-            return ts
+        """Formatea un timestamp ISO a dd/mm HH:MM; '' si vacío/None, original si inválido."""
+        return formatear_fecha(ts)

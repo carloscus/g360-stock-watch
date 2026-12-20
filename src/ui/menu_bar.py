@@ -36,7 +36,7 @@ class MenuBar(tk.Menu):
     def _construir(self) -> None:
         # ── Archivo ────────────────────────────────────────────────
         m_archivo = tk.Menu(self, tearoff=0)
-        m_archivo.add_command(label="Reset baseline", command=self._reset_baseline)
+        m_archivo.add_command(label="Resetear baseline", command=self._reset_baseline)
         m_archivo.add_separator()
         m_archivo.add_command(label="Salir", command=self._salir)
         self.add_cascade(label="Archivo", menu=m_archivo)
@@ -44,7 +44,7 @@ class MenuBar(tk.Menu):
         # ── Ver ────────────────────────────────────────────────────
         m_ver = tk.Menu(self, tearoff=0)
         m_ver.add_command(label="Histórico", command=self._abrir_historial)
-        m_ver.add_command(label="Configuración", command=self._abrir_config)
+        m_ver.add_command(label="Configuración…", command=self._abrir_config)
         self.add_cascade(label="Ver", menu=m_ver)
 
         # ── Ayuda ──────────────────────────────────────────────────
@@ -56,7 +56,7 @@ class MenuBar(tk.Menu):
 
     def _reset_baseline(self) -> None:
         if not messagebox.askyesno(
-            "Reset baseline",
+            "Resetear baseline",
             "¿Borrar el baseline actual? La próxima corrida lo volverá a "
             "establecer desde cero y podría generar muchas alertas de transferencia.",
         ):

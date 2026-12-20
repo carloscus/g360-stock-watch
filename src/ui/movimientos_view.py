@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
-from datetime import datetime
 
 from src.database import Database
 from src.services import consultas
 from src.config import Settings
 from src.ui.orden_tabla import (
     clave_ordenable,
+    etiqueta_periodo,
     formatear_celda,
+    formatear_fecha,
     ordenar_filas,
     siguiente_orden,
     texto_encabezado,
@@ -40,6 +41,19 @@ ANCHOS_MOVIMIENTOS = {
     "origen_destino": 160, "delta_o": 110, "delta_d": 110,
     "ratio": 80, "predespacho": 100,
 }
+
+# Columnas numéricas (lista explícita): alineación derecha.
+COLUMNAS_NUMERICAS_MOVIMIENTOS = ("delta_o", "delta_d", "ratio", "predespacho")
+
+
+def _ancla_columna(col: str) -> str:
+    """Ancla de celda: "e" en columnas numéricas, "w" en texto."""
+    return "e" if col in COLUMNAS_NUMERICAS_MOVIMIENTOS else "w"
+
+
+def _texto_vacio(periodo: str) -> str:
+    """Literal único de estado vacío de movimientos."""
+    return f"Sin movimientos en el periodo ({periodo})."
 
 
 class MovimientosView(tk.Toplevel):
@@ -79,7 +93,9 @@ class MovimientosView(tk.Toplevel):
         btn_actualizar = tk.Button(top, text="Actualizar", command=self._cargar)
         btn_actualizar.grid(row=0, column=2, padx=(8, 0))
 
-        self.lbl_periodo = tk.Label(top, text="Últimas 24 horas", anchor="e")
+        self.lbl_periodo = tk.Label(
+            top, text=etiqueta_periodo(self.combo_periodo.get()), anchor="e"
+        )
         self.lbl_periodo.grid(row=0, column=3, padx=(8, 0), sticky="e")
 
         # Tabla (columnas/anchos/encabezados en atributos de instancia para
@@ -98,7 +114,7 @@ class MovimientosView(tk.Toplevel):
                 text=self._encabezados[col],
                 command=lambda c=col: self._ordenar_por(c),
             )
-            self.tree.column(col, width=self._anchos[col], anchor="w")
+            self.tree.column(col, width=self._anchos[col], anchor=_ancla_columna(col))
 
         self.tree.grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
@@ -172,18 +188,17 @@ class MovimientosView(tk.Toplevel):
                     ),
                 )
         else:
-            self.lbl_vacio.configure(text=f"Sin movimientos en el período ({self.combo_periodo.get()}).")
+            self.lbl_vacio.configure(text=_texto_vacio(self.combo_periodo.get()))
             self.lbl_vacio.grid()
 
     @staticmethod
     def _fmt_ts(ts: str) -> str:
         """Formatea un timestamp ISO a dd/mm HH:MM; devuelve el original si no parsea."""
-        if not ts:
-            return ""
-        try:
-            return datetime.fromisoformat(ts).strftime("%d/%m %H:%M")
-        except ValueError:
-            return ts
+        return formatear_fecha(ts)
+
+    def _actualizar_lbl_periodo(self) -> None:
+        """Sincroniza la etiqueta del periodo con la selección del combo."""
+        self.lbl_periodo.configure(text=etiqueta_periodo(self.combo_periodo.get()))
 
     def _ordenar_por(self, col: str) -> None:
         """Ordena las filas por `col` y re-pinta el tree."""
@@ -218,6 +233,7 @@ class MovimientosView(tk.Toplevel):
 
     def _cargar(self) -> None:
         periodo = self.combo_periodo.get()
+        self._actualizar_lbl_periodo()
         filas = consultas.obtener_movimientos(self.db, periodo=periodo, limit=2000)
 
         self._filas = filas
