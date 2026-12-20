@@ -110,6 +110,7 @@ CAMPOS_VALIDOS_POR_ALMACEN: dict[str, tuple[str, ...]] = {
     "121": ("disponible",),
     "VES": ("disponible", "predespacho"),
     "40": ("disponible", "predespacho"),
+    "129": ("disponible",),
 }
 
 
