@@ -13,6 +13,10 @@ from __future__ import annotations
 import logging
 import signal
 import sys
+import tkinter as tk
+from tkinter import messagebox
+
+from pydantic import ValidationError
 
 from src.config import Settings
 from src.database import Database
@@ -21,7 +25,45 @@ from src.logs import configurar_logging
 from src.scheduler import Scheduler
 from src.services import toast_nativo
 from src.tray import TrayApp
+from src.ui.config_dialog import ETIQUETAS_CAMPO
 from src.ui.main_window import MainWindow
+
+
+def formatear_error_config(exc: ValidationError) -> str:
+    """Convierte una ValidationError de Settings en un mensaje humano.
+
+    Reutiliza ETIQUETAS_CAMPO del diálogo de configuración para nombrar los
+    campos y descarta el dump crudo de pydantic (urls, input, "Value error").
+    Los validadores cruzados llegan con loc vacío pero su mensaje ya nombra
+    las variables S1_ involucradas.
+    """
+    partes: list[str] = []
+    for err in exc.errors():
+        loc = err.get("loc") or ()
+        campo = str(loc[0]) if loc else ""
+        mensaje = str(err.get("msg") or "Valor inválido").removeprefix("Value error, ")
+        etiqueta = ETIQUETAS_CAMPO.get(campo, campo)
+        partes.append(f"{etiqueta}: {mensaje}" if etiqueta else mensaje)
+    if not partes:
+        return "Revise las variables S1_ del archivo .env."
+    return "; ".join(partes)
+
+
+def _mostrar_error_arranque(titulo: str, mensaje: str) -> bool:
+    """Muestra el error en un messagebox nativo; False si no hay display."""
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            messagebox.showerror(titulo, mensaje, parent=root)
+        finally:
+            root.destroy()
+        return True
+    except Exception:  # noqa: BLE001 - sin display: el log ya tiene el detalle
+        logging.getLogger(__name__).debug(
+            "No se pudo mostrar el diálogo de error de arranque", exc_info=True
+        )
+        return False
 
 
 def _instalar_manejador_senal(scheduler: Scheduler) -> None:
@@ -100,7 +142,17 @@ def main() -> int:
     app = None
 
     try:
-        settings = Settings()
+        try:
+            settings = Settings()
+        except ValidationError as exc:
+            # En modo bandeja no hay ventana: sin diálogo visible una config
+            # inválida mata la app en silencio (solo data/app.log). Se muestra
+            # el error humanizado y se sale con código != 0 (no arrancar con
+            # config inválida).
+            mensaje = formatear_error_config(exc)
+            logger.error("Configuración inválida: %s", mensaje)
+            _mostrar_error_arranque("Configuración inválida", mensaje)
+            return 1
         # Aplicar el nivel de log configurado.
         configurar_logging(settings.log_nivel)
         logger.info("Arranque de g360-stock-watch v2.0.0 (nivel de log: %s)", settings.log_nivel)
