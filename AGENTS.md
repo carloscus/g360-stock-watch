@@ -36,12 +36,28 @@ uv run python main.py
 ## Comportamiento de bandeja (v2)
 
 - Al ejecutar `main.py`, la app **no abre ventana**: vive en la bandeja del sistema.
+- El inicio con Windows se expone como check "Activar con Windows" en el menú de
+  bandeja y como check "Iniciar automáticamente con Windows (al iniciar sesión)"
+  en Configuración; escribe en `HKCU\...\Run` (sin admin) y lanza
+  `wscript.exe start.vbs`, que usa `.venv\Scripts\python.exe` directamente
+  (sin red ni `uv`).
 - Icono en bandeja con tooltip "Stock Watch — Monitoreo de almacenes" y badge de alertas no leídas.
 - Click izquierdo en el icono: abre la ventana de alertas.
-- Click derecho: menú contextual (Ver alertas, Resetear baseline, Configuración, Salir).
+- Click derecho: menú contextual (Más ▸ Configuración / Resetear baseline / Ver alertas / Histórico / Permanencia en 121, Salir).
 - Cerrar ventana (X): withdraw (oculta), no destroy. La app sigue en bandeja.
 - Salir (menú): detiene scheduler → detiene tray → cierra root → cierra DB.
 - Si pystray no está disponible, la app funciona en modo scheduler-only.
+- Click en el cuerpo de un toast nativo de Windows abre la ventana de alertas
+  (`tray.abrir_alertas()`). Si el backend nativo no está disponible, se usa
+  plyer (sin click en el cuerpo).
+- **Señales nuevas**: `INGRESO_APT` (stock entra a 40), `INGRESO_VES_EXTERNO`
+  (stock entra a VES no explicado por caída 40/121) y `ENVIO_VES_121` (envío a
+  inspección VES→121, sin toast). Los 2 ingresos generan toast + sonido;
+  ENVIO_VES_121 solo se registra.
+- **Mini panel**: ítem "Mini panel" en el menú del tray abre una ventana
+  compacta (400x300) con estado del scheduler, contador de no leídas, última
+  actualización, últimas 5 alertas y botones de acceso a alertas / movimientos
+  / existencias. Cerrar (X) la oculta (withdraw), no la destruye.
 
 ## Convenciones
 

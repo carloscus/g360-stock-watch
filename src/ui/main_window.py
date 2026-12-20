@@ -21,6 +21,65 @@ from src.database import Database
 from src.scheduler import Scheduler
 from src.ui.config_dialog import ConfigDialog
 from src.ui.history_view import HistoryView
+from src.ui.orden_tabla import (
+    ordenar_filas,
+    siguiente_orden,
+    texto_encabezado,
+)
+
+
+# ── helpers puros (testables sin Tk) ───────────────────────────────────
+
+def _recortar(texto: str, max_chars: int) -> str:
+    """Recorta `texto` a `max_chars` agregando "…" si excede el límite.
+
+    - None o no-str -> ""
+    - len <= max_chars -> devuelve igual
+    - si no, corta y agrega "…" respetando max_chars como largo total
+    """
+    if not isinstance(texto, str):
+        return ""
+    if len(texto) <= max_chars:
+        return texto
+    if max_chars <= 1:
+        return "…"
+    return texto[: max_chars - 1] + "…"
+
+
+_ETIQUETAS_TIPO = {
+    "TRANSFERENCIA_INSPECCION_VES": "TRANSF. INSPEC→VES",
+    "TRANSFERENCIA_APT_VES": "TRANSF. APT→VES",
+    "INGRESO_APT": "INGRESO APT(40)",
+    "INGRESO_VES_EXTERNO": "INGRESO VES (ext.)",
+    "ENVIO_VES_121": "ENVÍO VES→121",
+    "PRED_DESPACHO_QUEBRE": "QUIEBRE",
+    "PREDESPACHO_ALTO": "PREDESPACHO ALTO",
+}
+
+# Columnas de la tabla de alertas: (etiqueta, ancho en px). Se comparte entre
+# _construir_ui (encabezados) y _refrescar_alertas (filas) para que los anchos
+# coincidan y no dependan de una variable local de un solo método.
+COLUMNAS_ALERTAS = [
+    ("Hora", 100),
+    ("Tipo", 140),
+    ("SKU", 65),
+    ("Descripción", 190),
+    ("Origen → Destino", 110),
+    ("Delta O/D", 85),
+    ("Umbral", 55),
+    ("", 60),  # botón Leída
+]
+
+
+def _etiqueta_tipo(alert_type: str) -> str:
+    """Mapea un alert_type a una etiqueta corta legible para la columna Tipo.
+
+    Los tipos conocidos tienen una etiqueta fija; cualquier otro se recorta
+    con _recortar a 22 caracteres.
+    """
+    if alert_type in _ETIQUETAS_TIPO:
+        return _ETIQUETAS_TIPO[alert_type]
+    return _recortar(alert_type, 22)
 
 
 class MainWindow(ctk.CTk):
@@ -37,6 +96,11 @@ class MainWindow(ctk.CTk):
         self.db = db
         self.scheduler = scheduler
         self.tray = None
+
+        self._alertas: list[dict] = []
+        self._orden_col: int | None = None
+        self._orden_asc: bool = True
+        self._header_labels: list[ctk.CTkLabel] = []
 
         self.title("g360-stock-watch — Monitoreo de Stock CIPSA")
         self.geometry("900x650")
@@ -110,25 +174,23 @@ class MainWindow(ctk.CTk):
         self.tabla_container.grid(row=2, column=0, padx=16, pady=(8, 16), sticky="nsew")
         self.tabla_container.grid_columnconfigure(6, weight=1)
 
-        # Encabezados de columna
-        columnas = [
-            ("Hora", 130),
-            ("Tipo", 150),
-            ("SKU", 80),
-            ("Descripción", 220),
-            ("Origen → Destino", 140),
-            ("Delta O/D", 100),
-            ("Umbral", 70),
-            ("", 60),  # botón Leída
-        ]
-        for i, (texto, ancho) in enumerate(columnas):
+        # Encabezados de columna. Las primeras 7 son datos (ordenables); la
+        # última (indice 7) es el boton "Leida" y no ordena.
+        self._header_labels = []
+        for i, (texto, ancho) in enumerate(COLUMNAS_ALERTAS):
+            ordenable = i < len(COLUMNAS_ALERTAS) - 1
             lbl = ctk.CTkLabel(
                 self.tabla_container,
                 text=texto,
                 font=("Segoe UI", 12, "bold"),
                 anchor="w",
+                width=ancho,
+                cursor="hand2" if ordenable else "arrow",
             )
+            if ordenable:
+                lbl.bind("<Button-1>", lambda e, c=i: self._ordenar_por_alerta(c))
             lbl.grid(row=0, column=i, padx=4, pady=(4, 2), sticky="w")
+            self._header_labels.append(lbl)
 
         self.filas_frame = self.tabla_container  # se agregan filas debajo del header
 
@@ -175,20 +237,53 @@ class MainWindow(ctk.CTk):
         no_leidas = self.db.contar_alertas_no_leidas()
         self.badge.configure(text=f"{no_leidas} no leídas")
 
-    def _refrescar_alertas(self) -> None:
+    def _valor_alerta(self, col_idx: int):
+        """Devuelve una función que extrae el valor ordenable de una alerta.
+
+        Criterios por columna (indices 0..6 de COLUMNAS_ALERTAS):
+          - 0 Hora: timestamp ISO (ordenable como datetime)
+          - 1 Tipo: alert_type (texto)
+          - 2 SKU: sku (texto)
+          - 3 Descripcion: descripcion (texto)
+          - 4 Origen -> Destino: almacen_origen + almacen_destino (texto)
+          - 5 Delta O/D: delta_stock_origen (criterio: delta del almacén origen;
+            se muestra "origen / destino" pero se ordena por el delta de origen)
+          - 6 Umbral: umbral_usado (numerico)
+        """
+        if col_idx == 0:  # Hora
+            return lambda a: a.get("timestamp", "")
+        if col_idx == 1:  # Tipo
+            return lambda a: a.get("alert_type", "")
+        if col_idx == 2:  # SKU
+            return lambda a: a.get("sku", "")
+        if col_idx == 3:  # Descripcion
+            return lambda a: a.get("descripcion", "")
+        if col_idx == 4:  # Origen -> Destino
+            return lambda a: f"{a.get('almacen_origen', '')} → {a.get('almacen_destino', '')}"
+        if col_idx == 5:  # Delta O/D -> delta_stock_origen
+            return lambda a: a.get("delta_stock_origen", 0)
+        if col_idx == 6:  # Umbral
+            return lambda a: a.get("umbral_usado", 0)
+        return lambda a: ""
+
+    def _pintar_alertas(self, alertas: list[dict]) -> None:
+        """Pinta las filas de alertas (salvo encabezado en fila 0).
+
+        Limpia primero los widgets con row > 0. `alertas` ya debe venir
+        ordenada segun el estado de orden activo.
+        """
         # Limpiar filas existentes (salvo encabezado en fila 0)
         for widget in self.filas_frame.winfo_children():
             info = widget.grid_info()
             if int(info.get("row", 0)) > 0:
                 widget.destroy()
 
-        alertas = self.db.obtener_alertas(limit=300)
         for idx, a in enumerate(alertas, start=1):
             fila = ctk.CTkFrame(self.filas_frame, corner_radius=6, fg_color="#2b2b2b")
             fila.grid(row=idx, column=0, columnspan=8, padx=4, pady=2, sticky="ew")
             fila.grid_columnconfigure(6, weight=1)
 
-            ts = a["timestamp"]
+            ts = a.get("timestamp", "")
             try:
                 ts_fmt = datetime.fromisoformat(ts).strftime("%d/%m %H:%M")
             except ValueError:
@@ -196,15 +291,18 @@ class MainWindow(ctk.CTk):
 
             valores = [
                 ts_fmt,
-                a["alert_type"],
-                a["sku"],
-                a["descripcion"],
-                f"{a['almacen_origen']} → {a['almacen_destino']}",
-                f"{a['delta_stock_origen']} / {a['delta_stock_destino']}",
-                str(a["umbral_usado"]),
+                _etiqueta_tipo(a.get("alert_type", "")),
+                a.get("sku", ""),
+                _recortar(a.get("descripcion", ""), 30),
+                f"{a.get('almacen_origen', '')} → {a.get('almacen_destino', '')}",
+                f"{a.get('delta_stock_origen', 0)} / {a.get('delta_stock_destino', 0)}",
+                str(a.get("umbral_usado", 0)),
             ]
             for col, val in enumerate(valores):
-                lbl = ctk.CTkLabel(fila, text=val, anchor="w", font=("Segoe UI", 11))
+                lbl = ctk.CTkLabel(
+                    fila, text=val, anchor="w", font=("Segoe UI", 11),
+                    width=COLUMNAS_ALERTAS[col][1],
+                )
                 lbl.grid(row=0, column=col, padx=4, pady=4, sticky="w")
 
             btn = ctk.CTkButton(
@@ -212,9 +310,40 @@ class MainWindow(ctk.CTk):
                 text="Leída",
                 width=60,
                 height=24,
-                command=lambda aid=a["id"]: self._marcar_leida(aid),
+                command=lambda aid=a.get("id"): self._marcar_leida(aid),
             )
             btn.grid(row=0, column=7, padx=4, pady=4, sticky="e")
+
+    def _ordenar_por_alerta(self, col_idx: int) -> None:
+        """Ordena las alertas mostradas por la columna `col_idx` y re-pinta."""
+        self._orden_col, self._orden_asc = siguiente_orden(
+            self._orden_col, self._orden_asc, col_idx
+        )
+        if self._orden_col is not None:
+            valor_de = self._valor_alerta(self._orden_col)
+            self._alertas = ordenar_filas(
+                self._alertas, valor_de, inverso=not self._orden_asc
+            )
+
+        # Actualizar flecha en el encabezado activo.
+        for i, lbl in enumerate(self._header_labels):
+            activa = i == self._orden_col and self._orden_col is not None
+            base = COLUMNAS_ALERTAS[i][0]
+            lbl.configure(text=texto_encabezado(base, activa, self._orden_asc))
+
+        self._pintar_alertas(self._alertas)
+
+    def _refrescar_alertas(self) -> None:
+        self._alertas = self.db.obtener_alertas(limit=300)
+
+        # Re-aplicar el orden activo si lo hay; si no, mantener el orden de la DB (timestamp DESC).
+        if self._orden_col is not None:
+            valor_de = self._valor_alerta(self._orden_col)
+            self._alertas = ordenar_filas(
+                self._alertas, valor_de, inverso=not self._orden_asc
+            )
+
+        self._pintar_alertas(self._alertas)
 
     def _marcar_leida(self, alerta_id: int) -> None:
         self.db.marcar_alerta_leida(alerta_id)

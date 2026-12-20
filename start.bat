@@ -4,6 +4,16 @@ REM Ejecuta la app en segundo plano (system tray)
 
 cd /d "%~dp0"
 
+REM Preferir el Python local del venv para no depender de uv/red/PATH.
+if exist ".venv\Scripts\python.exe" (
+    echo Iniciando con .venv\Scripts\python.exe...
+    start "" ".venv\Scripts\python.exe" main.py
+    echo App iniciada en la bandeja del sistema.
+    echo Para detenerla, usa el menu contextual del icono en la bandeja.
+    exit /b 0
+)
+
+REM Fallback con uv (si no existe el venv local).
 REM Verificar que uv esta disponible
 where uv >nul 2>&1
 if %errorlevel% neq 0 (

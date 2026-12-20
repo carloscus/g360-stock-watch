@@ -129,3 +129,23 @@ UMBRALES_PREDESPACHO: dict[str, int] = {
     "121": 100,
     "40": 200,
 }
+
+
+@dataclass(frozen=True)
+class UmbralIngreso:
+    """Umbral híbrido (absoluto + porcentual) para detectar ingresos de stock.
+
+    `firma(d, ref, abs_u, pct_u)` = d > 0 AND d >= abs_u AND (ref <= 0 OR d >= pct_u * ref).
+    Dispara cuando el incremento supera el absoluto y, si hay referencia positiva,
+    también el porcentual de esa referencia.
+    """
+
+    absoluto: int
+    pct: float
+
+
+# Umbrales híbridos por señal de ingreso (absoluto, fracción de referencia).
+UMBRALES_INGRESO: dict[str, UmbralIngreso] = {
+    "ingreso_apt": UmbralIngreso(100, 0.20),
+    "ingreso_ves_externo": UmbralIngreso(150, 0.20),
+}

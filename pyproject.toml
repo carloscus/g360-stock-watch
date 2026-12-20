@@ -3,6 +3,7 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
+license = "MIT"
 name = "g360-stock-watch"
 version = "2.0.0"
 description = "App desktop para monitoreo de stock CIPSA con deteccion de transferencias y alertas predespacho. Sistema de bandeja con umbrales híbridos."

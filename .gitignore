@@ -37,6 +37,7 @@ env/
 Thumbs.db
 
 # g360-stock-watch
+data/
 .env
 data/*.db
 data/*.bak

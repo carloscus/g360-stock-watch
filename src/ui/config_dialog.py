@@ -16,7 +16,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from src.config import Settings
-from src import rutas
+from src import rutas, autostart
 
 
 def validar_valores(settings: Settings, valores: dict) -> str | None:
@@ -39,12 +39,15 @@ class ConfigDialog(tk.Toplevel):
         super().__init__(parent)
         self.settings = settings
         self.title("Configuración — g360-stock-watch")
-        self.geometry("640x620")
+        self.geometry("640x680")
         self.resizable(False, False)
 
         self._entradas: dict[str, tk.Entry] = {}
         self._bool_vars: dict[str, tk.BooleanVar] = {}
         self._tipos: dict[str, str] = {}
+        # Variable propia del checkbox de autostart (no es un campo de Settings,
+        # no se guarda en .env como S1_*).
+        self._var_autostart = tk.BooleanVar(value=autostart.esta_activo())
         self._construir_ui()
         self._cargar_valores()
 
@@ -56,6 +59,8 @@ class ConfigDialog(tk.Toplevel):
 
         frame = tk.Frame(self)
         frame.pack(padx=16, fill="both", expand=True)
+        frame.grid_rowconfigure(0, weight=1)
+        frame.grid_columnconfigure(0, weight=1)
 
         canvas = tk.Canvas(frame, highlightthickness=0)
         scrollbar = tk.Scrollbar(frame, orient="vertical", command=canvas.yview)
@@ -68,8 +73,12 @@ class ConfigDialog(tk.Toplevel):
         canvas.create_window((0, 0), window=inner, anchor="nw")
         canvas.configure(yscrollcommand=scrollbar.set)
 
-        canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
+        hscroll = tk.Scrollbar(frame, orient="horizontal", command=canvas.xview)
+        hscroll.grid(row=1, column=0, sticky="ew")
+        canvas.configure(xscrollcommand=hscroll.set)
+
+        canvas.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
 
         # (etiqueta, clave, tipo, hint)
         campos = [
@@ -79,12 +88,19 @@ class ConfigDialog(tk.Toplevel):
             ("Umbral porcentual APT→VES (fracción del base origen)", "umbral_pct_apt_ves", "float", "0.0 a 1.0"),
             ("Correlación mínima", "umbral_correlacion_min", "float", "0.0 a 2.0"),
             ("Correlación máxima", "umbral_correlacion_max", "float", "0.0 a 2.0"),
+            ("Umbral ingreso APT (absoluto, stock 40)", "umbral_ingreso_apt_abs", "int", ">= 0"),
+            ("Umbral ingreso APT (porcentual, fracción base 40)", "umbral_ingreso_apt_pct", "float", "0.0 a 1.0"),
+            ("Umbral ingreso VES externo (absoluto, stock VES)", "umbral_ingreso_ves_abs", "int", ">= 0"),
+            ("Umbral ingreso VES externo (porcentual, fracción base VES)", "umbral_ingreso_ves_pct", "float", "0.0 a 1.0"),
+            ("Umbral envío VES→121 (absoluto)", "umbral_envio_ves_121_abs", "int", ">= 0"),
+            ("Umbral envío VES→121 (porcentual)", "umbral_envio_ves_121_pct", "float", "0.0 a 1.0"),
             ("Umbral predespacho alto VES", "umbral_predespacho_ves", "int", ""),
             ("Umbral predespacho alto INSPECCION", "umbral_predespacho_inspeccion", "int", ""),
             ("Umbral predespacho alto APT", "umbral_predespacho_apt", "int", ""),
             ("Intervalo de chequeo (segundos)", "check_interval_seconds", "int", "600=10 min, 300=5 min"),
             ("Máx. toasts por ciclo", "max_toasts_por_ciclo", "int", "0 = sin toasts"),
             ("Notificar predespacho alto", "notificar_predespacho_alto", "bool", ""),
+            ("Notificaciones nativas de Windows", "toast_nativo", "bool", "requiere reiniciar la app"),
             ("Retención de snapshots (días)", "retencion_dias", "int", "0 = sin purga"),
         ]
 
@@ -109,6 +125,21 @@ class ConfigDialog(tk.Toplevel):
                 tk.Label(inner, text=hint, fg="#666666", anchor="w").grid(
                     row=i, column=2, padx=4, pady=5, sticky="w"
                 )
+
+        # Checkbox de inicio automático con Windows. No va en _bool_vars: no es
+        # un campo de Settings y no se guarda como S1_* en .env; se aplica en el
+        # registro HKCU Run al guardar.
+        row_autostart = len(campos)
+        cb_autostart = tk.Checkbutton(
+            inner,
+            text="Iniciar automáticamente con Windows (al iniciar sesión)",
+            variable=self._var_autostart,
+            anchor="w",
+            justify="left",
+        )
+        cb_autostart.grid(
+            row=row_autostart, column=0, columnspan=3, padx=4, pady=10, sticky="w"
+        )
 
         btn_frame = tk.Frame(self)
         btn_frame.pack(pady=16)
@@ -145,7 +176,13 @@ class ConfigDialog(tk.Toplevel):
             valores[clave] = bool(var.get())
 
         # Validaciones de rango
-        pct_claves = ("umbral_pct_inspeccion_ves", "umbral_pct_apt_ves")
+        pct_claves = (
+            "umbral_pct_inspeccion_ves",
+            "umbral_pct_apt_ves",
+            "umbral_ingreso_apt_pct",
+            "umbral_ingreso_ves_pct",
+            "umbral_envio_ves_121_pct",
+        )
         for clave in pct_claves:
             if clave in valores and not (0.0 <= valores[clave] <= 1.0):
                 messagebox.showerror(
@@ -190,9 +227,20 @@ class ConfigDialog(tk.Toplevel):
         for clave, valor in valores.items():
             setattr(self.settings, clave, valor)
 
+        # Sincronizar el inicio automático con Windows (HKCU Run, sin .env).
+        try:
+            autostart_activo = autostart.sincronizar(bool(self._var_autostart.get()))
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror(
+                "Error", f"No se pudo cambiar el inicio con Windows: {exc}"
+            )
+            return
+
+        estado_autostart = "activado" if autostart_activo else "desactivado"
         messagebox.showinfo(
             "Guardado",
-            "Configuración guardada en .env. Se aplica en el próximo chequeo.",
+            "Configuración guardada en .env. Se aplica en el próximo chequeo.\n"
+            f"Inicio con Windows: {estado_autostart}.",
         )
         self.destroy()
 

@@ -111,6 +111,8 @@ class TrayApp:
         self._ultimo_contador = None
         self._movimientos_view = None
         self._existencias_view = None
+        self._mini_panel = None
+        self._permanencia_view = None
         self._saliendo = False
         self._pystray = self._importar_pystray()
 
@@ -160,6 +162,10 @@ class TrayApp:
                 default=True,
             ),
             pystray.MenuItem(
+                "Mini panel",
+                self._abrir_mini_panel,
+            ),
+            pystray.MenuItem(
                 f"Ver existencias en almacén {self.settings.almacen_vista_defecto}",
                 self._abrir_existencias,
             ),
@@ -176,6 +182,7 @@ class TrayApp:
                     pystray.MenuItem("Resetear baseline", self._resetear_baseline),
                     pystray.MenuItem("Ver alertas", self._abrir_alertas),
                     pystray.MenuItem("Histórico", self._abrir_historico),
+                    pystray.MenuItem("Permanencia en 121", self._abrir_permanencia),
                 ),
             ),
             pystray.Menu.SEPARATOR,
@@ -268,6 +275,80 @@ class TrayApp:
 
         self._programar(_accion)
 
+    def abrir_alertas(self) -> None:
+        """Abre la ventana de alertas (delegador público del _abrir_alertas)."""
+        self._abrir_alertas()
+
+    def abrir_movimientos(self) -> None:
+        """Abre la vista de movimientos significativos (delegador público)."""
+        self._abrir_movimientos()
+
+    def abrir_existencias(self) -> None:
+        """Abre la vista de existencias del almacén (delegador público)."""
+        self._abrir_existencias()
+
+    def refrescar_mini_panel(self) -> None:
+        """Programa el refresco del mini panel en el hilo principal de Tk.
+
+        Se puede llamar desde cualquier hilo (ej. callback del scheduler).
+        No-op real si no existe el panel (no programa after ni trabajo inútil
+        en cada ciclo).
+        """
+        if self._mini_panel is None:
+            return
+        self.root.after(0, self._refrescar_mini_panel)
+
+    def _refrescar_mini_panel(self) -> None:
+        """Refresca el mini panel si existe (llama a panel.refrescar)."""
+        if self._mini_panel is None:
+            return
+        try:
+            if not self._mini_panel.winfo_exists():
+                self._mini_panel = None
+                return
+        except tk.TclError:  # pragma: no cover - ventana destruida externamente
+            self._mini_panel = None
+            return
+        try:
+            self._mini_panel.refrescar()
+        except Exception:  # noqa: BLE001 - no romper el ciclo por un panel
+            logger.debug("refrescar del mini panel falló", exc_info=True)
+
+    def _abrir_mini_panel(self) -> None:
+        """Abre (o reusa) el MiniPanel compacto en la bandeja.
+
+        Si ya existe y no fue destruido: deiconify + lift.
+        Si no existe o fue destruido: se crea con (root, db, settings, self).
+        WM_DELETE_WINDOW -> withdraw (no destroy).
+        """
+
+        def _accion() -> None:
+            panel = self._mini_panel
+            if panel is not None:
+                try:
+                    if panel.winfo_exists():
+                        panel.deiconify()
+                        panel.lift()
+                        return
+                except tk.TclError:  # pragma: no cover - destruido externamente
+                    pass
+                self._mini_panel = None
+
+            from src.ui.mini_panel import MiniPanel
+
+            panel = MiniPanel(self.root, self.db, self.settings, self)
+            self._mini_panel = panel
+
+            def _cerrar() -> None:
+                try:
+                    panel.withdraw()
+                except tk.TclError:  # noqa: BLE001
+                    pass
+
+            panel.protocol("WM_DELETE_WINDOW", _cerrar)
+
+        self._programar(_accion)
+
     def _abrir_configuracion(self) -> None:
         """Abre el diálogo de configuración."""
 
@@ -285,6 +366,34 @@ class TrayApp:
             from src.ui.history_view import HistoryView
 
             HistoryView(self.root, self.db)
+
+        self._programar(_accion)
+
+    def _abrir_permanencia(self) -> None:
+        """Abre (o reusa) la vista de permanencia en 121."""
+
+        def _accion() -> None:
+            view = self._permanencia_view
+            if view is not None:
+                try:
+                    if view.winfo_exists():
+                        view.deiconify()
+                        view.lift()
+                        return
+                except tk.TclError:  # pragma: no cover - destruido externamente
+                    pass
+                self._permanencia_view = None
+
+            from src.ui.permanencia_view import PermanenciaView
+
+            view = PermanenciaView(self.root, self.db)
+            self._permanencia_view = view
+
+            def _cerrar() -> None:
+                view.destroy()
+                self._permanencia_view = None
+
+            view.protocol("WM_DELETE_WINDOW", _cerrar)
 
         self._programar(_accion)
 
@@ -373,7 +482,19 @@ class TrayApp:
                 self._ultimo_contador = n
 
     def detener(self) -> None:
-        """Detiene el icono de bandeja."""
+        """Detiene el icono de bandeja y destruye los paneles si existen."""
+        if self._mini_panel is not None:
+            try:
+                self._mini_panel.destroy()
+            except tk.TclError:  # noqa: BLE001
+                pass
+            self._mini_panel = None
+        if self._permanencia_view is not None:
+            try:
+                self._permanencia_view.destroy()
+            except tk.TclError:  # noqa: BLE001
+                pass
+            self._permanencia_view = None
         if self._icon is not None:
             try:
                 self._icon.stop()

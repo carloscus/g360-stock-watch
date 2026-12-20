@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from src.database import Database
+from src.ui.orden_tabla import ordenar_filas, siguiente_orden, texto_encabezado
 
 
 class HistoryView(tk.Toplevel):
@@ -14,6 +15,10 @@ class HistoryView(tk.Toplevel):
         self.db = db
         self.title("Histórico de stock")
         self.geometry("900x500")
+
+        self._filas: list[dict] = []
+        self._orden_col: str | None = None
+        self._orden_asc: bool = True
 
         self._construir_ui()
         self._cargar()
@@ -43,13 +48,14 @@ class HistoryView(tk.Toplevel):
         btn_limpiar = tk.Button(frame_filtros, text="Limpiar", command=self._limpiar)
         btn_limpiar.grid(row=0, column=7, padx=2)
 
-        # Tabla
-        columnas = (
+        # Tabla (columnas/anchos/encabezados en atributos de instancia para
+        # que _pintar y _ordenar_por los usen).
+        self._columnas = (
             "timestamp", "sku", "almacen", "stock", "predespacho",
             "disponible", "descripcion", "um", "linea", "grupo", "tipo", "familia",
         )
-        self.tree = ttk.Treeview(self, columns=columnas, show="headings")
-        encabezados = {
+        self.tree = ttk.Treeview(self, columns=self._columnas, show="headings")
+        self._encabezados = {
             "timestamp": "Fecha/Hora",
             "sku": "SKU",
             "almacen": "Almacén",
@@ -63,20 +69,28 @@ class HistoryView(tk.Toplevel):
             "tipo": "Tipo",
             "familia": "Familia",
         }
-        anchos = {
+        self._anchos = {
             "timestamp": 150, "sku": 70, "almacen": 70, "stock": 70,
             "predespacho": 80, "disponible": 80, "descripcion": 220,
             "um": 60, "linea": 100, "grupo": 100, "tipo": 60, "familia": 80,
         }
-        for col in columnas:
-            self.tree.heading(col, text=encabezados[col])
-            self.tree.column(col, width=anchos[col], anchor="w")
+        for col in self._columnas:
+            self.tree.heading(
+                col,
+                text=self._encabezados[col],
+                command=lambda c=col: self._ordenar_por(c),
+            )
+            self.tree.column(col, width=self._anchos[col], anchor="w")
 
         self.tree.grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
         scroll = tk.Scrollbar(self, orient="vertical", command=self.tree.yview)
         scroll.grid(row=2, column=1, sticky="ns")
-        self.tree.configure(yscrollcommand=scroll.set)
+        hscroll = tk.Scrollbar(self, orient="horizontal", command=self.tree.xview)
+        hscroll.grid(row=3, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=hscroll.set)
+
+        self.grid_rowconfigure(2, weight=1)
 
     def _limpiar(self) -> None:
         self.ent_sku.delete(0, tk.END)
@@ -84,17 +98,37 @@ class HistoryView(tk.Toplevel):
         self.ent_desde.delete(0, tk.END)
         self._cargar()
 
-    def _cargar(self) -> None:
-        sku = self.ent_sku.get().strip() or None
-        almacen = self.ent_alm.get().strip() or None
-        desde = self.ent_desde.get().strip() or None
+    def _valor_por_columna(self, col: str):
+        """Devuelve una función que extrae el valor ordenable de una fila para `col`.
+
+        - timestamp -> ISO datetime
+        - stock, predespacho, disponible -> numérico
+        - sku, almacen, descripcion, um, linea, grupo, tipo, familia -> texto
+        """
+        if col == "timestamp":
+            return lambda f: f.get("timestamp", "")
+        if col in ("stock", "predespacho", "disponible"):
+            return lambda f: f.get(col, 0)
+        return lambda f: f.get(col, "")
+
+    def _pintar(self, filas: list[dict] | None = None) -> None:
+        """Limpia el tree e inserta `filas` (o self._filas si no se pasa).
+
+        Re-aplica los textos de encabezado con la flecha de orden activo.
+        """
+        if filas is None:
+            filas = self._filas
 
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        filas = self.db.obtener_historico(
-            fecha_desde=desde, sku=sku, almacen=almacen, limit=500
-        )
+        for col in self._columnas:
+            activa = col == self._orden_col
+            self.tree.heading(
+                col,
+                text=texto_encabezado(self._encabezados[col], activa, self._orden_asc),
+            )
+
         for f in filas:
             self.tree.insert(
                 "", "end",
@@ -104,3 +138,31 @@ class HistoryView(tk.Toplevel):
                     f["um"], f["linea"], f["grupo"], f["tipo"], f["familia"],
                 ),
             )
+
+    def _ordenar_por(self, col: str) -> None:
+        """Ordena las filas por `col` y re-pinta el tree."""
+        self._orden_col, self._orden_asc = siguiente_orden(
+            self._orden_col, self._orden_asc, col
+        )
+        valor_de = self._valor_por_columna(col)
+        self._filas = ordenar_filas(self._filas, valor_de, inverso=not self._orden_asc)
+        self._pintar()
+
+    def _cargar(self) -> None:
+        sku = self.ent_sku.get().strip() or None
+        almacen = self.ent_alm.get().strip() or None
+        desde = self.ent_desde.get().strip() or None
+
+        filas = self.db.obtener_historico(
+            fecha_desde=desde, sku=sku, almacen=almacen, limit=500
+        )
+        self._filas = filas
+
+        # Re-aplicar el orden activo si lo hay; si no, mantener el orden de la consulta.
+        if self._orden_col is not None:
+            valor_de = self._valor_por_columna(self._orden_col)
+            self._filas = ordenar_filas(
+                self._filas, valor_de, inverso=not self._orden_asc
+            )
+
+        self._pintar()

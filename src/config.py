@@ -25,12 +25,7 @@ class Settings(BaseSettings):
         '"tipo":"","porTipo":"tbTipo","familia":"","porFamilia":"tbFamilia",'
         '"parametroX2":"","parametroX1":"0"}'
     )
-    source2_url: str = (
-        "http://appweb.cipsa.com.pe:8054/AlmacenStock/DownLoadFiles"
-        '?value={"linea":"","porLinea":"tbLinea","grupo":"","porGrupo":"tbGrupo",'
-        '"tipo":"","porTipo":"tbTipo","familia":"","porFamilia":"tbFamilia",'
-        '"parametroX2":"1","parametroX1":"0"}'
-    )
+    source2_url: str = ""
     user_agent: str = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -49,6 +44,18 @@ class Settings(BaseSettings):
     umbral_correlacion_min: float = Field(0.7, ge=0.0, le=2.0)
     umbral_correlacion_max: float = Field(1.3, ge=0.0, le=2.0)
 
+    # ── Umbrales híbridos de ingresos (señales nuevas) ───────────────
+    # INGRESO_APT: stock que entra a almacén 40.
+    umbral_ingreso_apt_abs: int = Field(100, ge=0)
+    umbral_ingreso_apt_pct: float = Field(0.20, ge=0.0, le=1.0)
+    # INGRESO_VES_EXTERNO: stock que entra a VES (externo, no explicado por caída 40/121).
+    umbral_ingreso_ves_abs: int = Field(150, ge=0)
+    umbral_ingreso_ves_pct: float = Field(0.20, ge=0.0, le=1.0)
+
+    # ── Umbrales de envío a inspección VES → 121 ─────────────────────
+    umbral_envio_ves_121_abs: int = Field(30, ge=0)
+    umbral_envio_ves_121_pct: float = Field(0.15, ge=0.0, le=1.0)
+
     # ── Umbrales de predespacho alto por almacén ─────────────────────
     umbral_predespacho_ves: int = Field(150, ge=0)
     umbral_predespacho_inspeccion: int = Field(100, ge=0)
@@ -61,6 +68,7 @@ class Settings(BaseSettings):
     notificar_predespacho_alto: bool = Field(False)
     max_toasts_por_ciclo: int = Field(5, ge=0)
     dedupe_ventana_segundos: int = Field(0, ge=0)
+    toast_nativo: bool = Field(True)
 
     # ── Retención ─────────────────────────────────────────────────────
     retencion_dias: int = Field(7, ge=0)
@@ -97,6 +105,15 @@ class Settings(BaseSettings):
             raise ValueError(
                 "S1_DEDUPE_VENTANA_SEGUNDOS debe ser menor que "
                 "S1_CHECK_INTERVAL_SECONDS"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validar_correlacion_rango(self) -> "Settings":
+        """La correlación mínima no puede superar la máxima."""
+        if self.umbral_correlacion_min > self.umbral_correlacion_max:
+            raise ValueError(
+                "S1_UMBRAL_CORRELACION_MIN debe ser <= S1_UMBRAL_CORRELACION_MAX"
             )
         return self
 

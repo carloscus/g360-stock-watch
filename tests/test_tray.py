@@ -336,3 +336,106 @@ def test_renderizar_badge(tmp_path, monkeypatch, dummy_root, dummy_db, dummy_sch
     for contador in (0, 3, 12):
         img = renderizar_badge(contador)
         assert img.size == (64, 64)
+
+
+# ── Permanencia en 121 (menú + _abrir_permanencia + detener) ───────────
+
+def _instalar_permanencia_fake(monkeypatch):
+    """Reemplaza PermanenciaView por un fake que cuenta construcciones."""
+    import src.ui.permanencia_view as permanencia_mod
+
+    construidos = []
+
+    class _FakePermanenciaView:
+        def __init__(self, parent, db):
+            construidos.append(True)
+            self.parent = parent
+            self.db = db
+            self.destroyed = False
+            self.deiconified = 0
+            self.lifted = 0
+
+        def deiconify(self):
+            self.deiconified += 1
+
+        def lift(self):
+            self.lifted += 1
+
+        def winfo_exists(self):
+            return True
+
+        def destroy(self):
+            self.destroyed = True
+
+        def protocol(self, *a, **k):
+            pass
+
+    monkeypatch.setattr(permanencia_mod, "PermanenciaView", _FakePermanenciaView, raising=False)
+    return construidos, _FakePermanenciaView
+
+
+def test_tray_menu_contiene_permanencia_121(tmp_path, monkeypatch, dummy_root, dummy_db, dummy_scheduler):
+    """El menú 'Más' contiene el ítem 'Permanencia en 121'."""
+    settings = Settings()
+    tray, fake_pystray = _instalar_tray(monkeypatch, dummy_root, settings, dummy_db, dummy_scheduler)
+    tray.iniciar()
+
+    menu_items = fake_pystray.created.menu.items
+    mas = next(it for it in menu_items if isinstance(it, _FakeMenuItem) and it.text == "Más")
+    sub_textos = [it.text for it in mas.action.items if isinstance(it, _FakeMenuItem)]
+    assert "Permanencia en 121" in sub_textos
+
+
+def test_abrir_permanencia_programa_after_y_reusa(tmp_path, monkeypatch, dummy_root, dummy_db, dummy_scheduler):
+    """_abrir_permanencia programa after, crea el view y lo reusa (deiconify/lift)."""
+    settings = Settings()
+    tray, fake_pystray = _instalar_tray(monkeypatch, dummy_root, settings, dummy_db, dummy_scheduler)
+    construidos, FakeView = _instalar_permanencia_fake(monkeypatch)
+
+    tray.iniciar()
+    menu_items = fake_pystray.created.menu.items
+    mas = next(it for it in menu_items if isinstance(it, _FakeMenuItem) and it.text == "Más")
+    perm = next(it for it in mas.action.items if isinstance(it, _FakeMenuItem) and it.text == "Permanencia en 121")
+    perm.action()
+    _ejecutar_afters(dummy_root)
+
+    # Se creó una instancia y se la guardó. Al crear NO se llama deiconify/lift
+    # (solo al reusar).
+    assert len(construidos) == 1
+    assert isinstance(tray._permanencia_view, FakeView)
+    view = tray._permanencia_view
+    assert view.deiconified == 0
+    assert view.lifted == 0
+
+    # Segunda llamada: reusa la misma instancia (deiconify/lift de nuevo, sin construir).
+    perm.action()
+    _ejecutar_afters(dummy_root)
+    assert len(construidos) == 1  # no construyó de nuevo
+    assert tray._permanencia_view is view  # misma instancia
+    assert view.deiconified == 1
+    assert view.lifted == 1
+
+
+def test_detener_destruye_permanencia_view(tmp_path, monkeypatch, dummy_root, dummy_db, dummy_scheduler):
+    """detener() destruye _permanencia_view sin lanzar."""
+    settings = Settings()
+    tray, fake_pystray = _instalar_tray(monkeypatch, dummy_root, settings, dummy_db, dummy_scheduler)
+    _instalar_permanencia_fake(monkeypatch)
+
+    tray.iniciar()
+    menu_items = fake_pystray.created.menu.items
+    mas = next(it for it in menu_items if isinstance(it, _FakeMenuItem) and it.text == "Más")
+    perm = next(it for it in mas.action.items if isinstance(it, _FakeMenuItem) and it.text == "Permanencia en 121")
+    perm.action()
+    _ejecutar_afters(dummy_root)
+    view = tray._permanencia_view
+
+    tray.detener()
+    assert view.destroyed
+    assert tray._permanencia_view is None
+
+
+def fake_pystray_created_menu_items(monkeypatch, tray, settings, dummy_db, dummy_scheduler):
+    """Devuelve los items del menú tras iniciar el tray (re-inicia para tener created)."""
+    return tray._icon.menu.items
+

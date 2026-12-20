@@ -19,6 +19,7 @@ from src.database import Database
 from src.instancia import adquirir, liberar
 from src.logs import configurar_logging
 from src.scheduler import Scheduler
+from src.services import toast_nativo
 from src.tray import TrayApp
 from src.ui.main_window import MainWindow
 
@@ -48,6 +49,15 @@ def _on_check(alertas, sembrado: bool, resumen: dict) -> None:
                 tray.actualizar_contador()
         except Exception:  # noqa: BLE001
             logging.getLogger(__name__).debug("No se pudo actualizar el badge del tray", exc_info=True)
+
+    # Refrescar el mini panel siempre (también en siembra), con try/except,
+    # además del badge existente.
+    tray = _on_check.tray
+    if tray is not None:
+        try:
+            tray.refrescar_mini_panel()
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).debug("No se pudo refrescar el mini panel", exc_info=True)
 
     app = _on_check.app
     if app is not None:
@@ -121,6 +131,14 @@ def main() -> int:
             tray.actualizar_contador()
         except Exception:  # noqa: BLE001
             logger.debug("No se pudo actualizar el contador inicial del tray")
+
+        # Toast nativo de Windows (click en el cuerpo abre la ventana de
+        # alertas). Si falla la inicialización, se sigue con plyer.
+        if settings.toast_nativo:
+            try:
+                toast_nativo.configurar(lambda: tray.abrir_alertas())
+            except Exception:  # noqa: BLE001 - fallback silencioso a plyer
+                logger.debug("toast_nativo no se pudo configurar", exc_info=True)
 
         # Arrancar el scheduler (una sola vez, vía app.iniciar_scheduler que
         # también pone el label "Activo").

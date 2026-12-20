@@ -119,3 +119,25 @@ def desactivar(store: _AutostartStore | None = None) -> None:
     """Borra el valor de autostart del registro."""
     s = store or _RegistroStore()
     s.borrar()
+
+
+def sincronizar(
+    deseado: bool, store: _AutostartStore | None = None
+) -> bool:
+    """Sincroniza el estado de autostart con el valor deseado.
+
+    - Si `deseado` es True y `esta_activo(store)` es False, activa (escribe el
+      comando en el registro).
+    - Si `deseado` es False y `esta_activo(store)` es True, desactiva (borra el
+      valor del registro).
+    - Si el estado ya coincide con lo deseado, no escribe ni borra nada
+      (idempotente).
+
+    Devuelve el estado activo resultante (`esta_activo(store)`).
+    """
+    s = store or _RegistroStore()
+    if deseado and not esta_activo(store=s):
+        activar(store=s)
+    elif not deseado and esta_activo(store=s):
+        desactivar(store=s)
+    return esta_activo(store=s)

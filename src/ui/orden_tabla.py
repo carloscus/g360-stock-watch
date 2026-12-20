@@ -1,0 +1,122 @@
+"""Helpers puros y testables para ordenar tablas por click en encabezados.
+
+- `clave_ordenable`: clave comparable y determinista para cualquier valor
+  (números, strings numéricos, ISO datetimes, texto, None/vacío). Los tipos
+  mixtos se ordenan sin lanzar TypeError.
+- `ordenar_filas`: devuelve una nueva lista ordenada; no muta la original.
+- `siguiente_orden`: alterna ascendente/descendente por columna.
+- `texto_encabezado`: agrega flecha ▲/▼ al encabezado activo.
+
+Ninguna de estas funciones depende de Tk ni de customtkinter; se pueden
+testear offline sin pantalla.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Callable
+
+# Tupla de desempate por tipo, para que valores de distinto tipo siempre sean
+# comparables entre sí (ord: 1 numero, 2 datetime, 3 texto, 4 vacio/None al final en asc).
+# En orden descendente (reverse=True) los vacios suben al inicio.
+_TIPO_ORDEN = {
+    "numero": 1,
+    "datetime": 2,
+    "texto": 3,
+    "vacio": 4,
+}
+
+
+def _es_numerico(valor: str) -> bool:
+    """True si `valor` es un string que representa un número (int o float)."""
+    if not isinstance(valor, str):
+        return False
+    try:
+        float(valor)
+        return True
+    except ValueError:
+        return False
+
+
+def _parsear_iso(valor: str) -> float | None:
+    """Intenta parsear `valor` como ISO datetime y devuelve su timestamp, o None."""
+    if not isinstance(valor, str):
+        return None
+    try:
+        return datetime.fromisoformat(valor).timestamp()
+    except (ValueError, TypeError):
+        return None
+
+
+def clave_ordenable(valor: object) -> tuple:
+    """Devuelve una clave comparable y determinista para `valor`.
+
+    Reglas de clasificación (vacíos van al final en orden ascendente, al
+    inicio en descendente):
+
+    - None o "" -> (4, 0, "")  → al final en asc, al inicio en desc
+    - int/float -> (1, 0, numero)
+    - string numérico ("123", "45.5") -> (1, 0, numero)
+    - ISO datetime string -> (2, 0, timestamp)
+    - texto -> (3, 0, texto.casefold())
+    - cualquier otro tipo -> (3, 0, str(valor).casefold())
+
+    La segunda posición del tuple es 0 para evitar comparar elementos de
+    distintos tipos cuando la clave primaria coincide; así no hay TypeError
+    con tipos mixtos.
+    """
+    if valor is None or valor == "":
+        return (_TIPO_ORDEN["vacio"], 0, "")
+    # Nota: _TIPO_ORDEN["vacio"] = 4, mayor que texto (3), por lo que en orden
+    # ascendente los vacíos quedan al final y en descendente al inicio.
+    if isinstance(valor, bool):
+        # bool es subclase de int en Python; tratarlo como número pero
+        # separarlo para no mezclar con int/float puros.
+        return (_TIPO_ORDEN["numero"], 0, float(int(valor)))
+    if isinstance(valor, (int, float)):
+        return (_TIPO_ORDEN["numero"], 0, float(valor))
+    if isinstance(valor, str):
+        if _es_numerico(valor):
+            return (_TIPO_ORDEN["numero"], 0, float(valor))
+        ts = _parsear_iso(valor)
+        if ts is not None:
+            return (_TIPO_ORDEN["datetime"], 0, ts)
+        return (_TIPO_ORDEN["texto"], 0, valor.casefold())
+    # Cualquier otro tipo: comparable por su representación de texto.
+    return (_TIPO_ORDEN["texto"], 0, str(valor).casefold())
+
+
+def ordenar_filas(
+    filas: list[dict],
+    valor_de: Callable[[dict], object],
+    inverso: bool = False,
+) -> list[dict]:
+    """Devuelve una copia de `filas` ordenada por `clave_ordenable(valor_de(f))`.
+
+    No muta la lista original. `inverso=True` ordena descendente (los vacíos
+    suben al inicio).
+    """
+    return sorted(filas, key=lambda f: clave_ordenable(valor_de(f)), reverse=inverso)
+
+
+def siguiente_orden(col_actual: str | None, asc_actual: bool, col: str) -> tuple[str, bool]:
+    """Calcula el siguiente estado de orden al hacer click en `col`.
+
+    - Nueva columna -> (col, True)  (siempre empieza ascendente)
+    - Misma columna -> (col, not asc_actual)  (alterna)
+    """
+    if col_actual != col:
+        return col, True
+    return col, not asc_actual
+
+
+def texto_encabezado(base: str, activa: bool, asc: bool) -> str:
+    """Devuelve el texto del encabezado con flecha si está activo.
+
+    - activa y asc -> base + " ▲"
+    - activa y no asc -> base + " ▼"
+    - no activa -> base
+    """
+    if not activa:
+        return base
+    return f"{base} {'▲' if asc else '▼'}"

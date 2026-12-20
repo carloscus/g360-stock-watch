@@ -74,17 +74,26 @@ class ERPClient:
         return resultado
 
     def descargar_ambas(self) -> dict[str, dict[str, dict]]:
-        """Descarga fuente 1 y fuente 2 secuencialmente y fusiona por almacén.
+        """Descarga fuente 1 y, si se configura, fuente 2 secuencialmente y fusiona por almacén.
 
-        La fusión suma stock/predespacho por (almacén, SKU) cuando ambos
-        reportes contienen la misma clave.
+        La fuente 2 (`S1_SOURCE2_URL`) es opcional: si su URL está vacía o
+        solo espacios se omite la descarga de sucursales y se devuelve solo
+        el resultado de la fuente 1. Cuando hay URL, la fusión suma
+        stock/predespacho por (almacén, SKU) cuando ambos reportes contienen
+        la misma clave.
         """
         res1 = self.descargar_y_parsear(self.settings.source1_url)
+
+        source2_url = (self.settings.source2_url or "").strip()
+        if not source2_url:
+            logger.info("S1_SOURCE2_URL vacía: se omite la descarga de sucursales")
+            return res1
+
         # Pequeño desfasaje para evitar conflicto de sesión del ERP (0.2 s).
         import time
 
         time.sleep(0.2)
-        res2 = self.descargar_y_parsear(self.settings.source2_url)
+        res2 = self.descargar_y_parsear(source2_url)
         return _fusionar(res1, res2)
 
     def cerrar(self) -> None:

@@ -136,3 +136,57 @@ def test_validar_valores_defaults_devuelve_none():
         "umbral_correlacion_max": settings.umbral_correlacion_max,
     }
     assert validar_valores(settings, valores) is None
+
+
+def test_defaults_ingresos_y_envio_coinciden_con_env_example():
+    """Defaults de las 6 variables nuevas coinciden con .env.example."""
+    s = Settings(_env_file=None)
+    assert s.umbral_ingreso_apt_abs == 100
+    assert s.umbral_ingreso_apt_pct == 0.20
+    assert s.umbral_ingreso_ves_abs == 150
+    assert s.umbral_ingreso_ves_pct == 0.20
+    assert s.umbral_envio_ves_121_abs == 30
+    assert s.umbral_envio_ves_121_pct == 0.15
+
+
+def test_pct_fuera_de_rango_lanza_validacion_error(tmp_path, monkeypatch):
+    """umbral_ingreso_apt_pct > 1.0 => ValidationError."""
+    env = _escribir_env(tmp_path, "S1_UMBRAL_INGRESO_APT_PCT=1.5\n")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(env))
+
+
+def test_abs_negativo_lanza_validacion_error(tmp_path, monkeypatch):
+    """umbral_ingreso_ves_abs = -5 => ValidationError."""
+    env = _escribir_env(tmp_path, "S1_UMBRAL_INGRESO_VES_ABS=-5\n")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(env))
+
+
+def test_envio_ves_121_abs_negativo_lanza_validacion_error(tmp_path, monkeypatch):
+    """umbral_envio_ves_121_abs = -1 => ValidationError."""
+    env = _escribir_env(tmp_path, "S1_UMBRAL_ENVIO_VES_121_ABS=-1\n")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(env))
+
+
+def test_correlacion_min_mayor_que_max_lanza_validacion_error(tmp_path, monkeypatch):
+    """umbral_correlacion_min > umbral_correlacion_max => ValidationError (model_validator)."""
+    env = _escribir_env(
+        tmp_path,
+        "S1_UMBRAL_CORRELACION_MIN=0.9\nS1_UMBRAL_CORRELACION_MAX=0.7\n",
+    )
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(env))
+
+
+def test_validar_valores_correlacion_min_mayor_que_max_devuelve_error():
+    """validar_valores con correlacion min>max devuelve mensaje de error (no None)."""
+    settings = Settings(_env_file=None)
+    error = validar_valores(
+        settings,
+        {"umbral_correlacion_min": 0.9, "umbral_correlacion_max": 0.7},
+    )
+    assert error is not None
+    assert isinstance(error, str)
+
