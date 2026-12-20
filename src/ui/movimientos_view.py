@@ -94,7 +94,9 @@ class MovimientosView(tk.Toplevel):
         btn_actualizar.grid(row=0, column=2, padx=(8, 0))
 
         self.lbl_periodo = tk.Label(
-            top, text=etiqueta_periodo(self.combo_periodo.get()), anchor="e"
+            top,
+            text=etiqueta_periodo(self._periodo_efectivo()),
+            anchor="e",
         )
         self.lbl_periodo.grid(row=0, column=3, padx=(8, 0), sticky="e")
 
@@ -188,7 +190,7 @@ class MovimientosView(tk.Toplevel):
                     ),
                 )
         else:
-            self.lbl_vacio.configure(text=_texto_vacio(self.combo_periodo.get()))
+            self.lbl_vacio.configure(text=_texto_vacio(self._periodo_efectivo()))
             self.lbl_vacio.grid()
 
     @staticmethod
@@ -196,9 +198,15 @@ class MovimientosView(tk.Toplevel):
         """Formatea un timestamp ISO a dd/mm HH:MM; devuelve el original si no parsea."""
         return formatear_fecha(ts)
 
+    def _periodo_efectivo(self) -> str:
+        """Periodo que realmente aplica la consulta (desconocido -> 24h)."""
+        return consultas.resolver_periodo(
+            self.combo_periodo.get(), consultas.PERIODO_DEFECTO_MOVIMIENTOS
+        )
+
     def _actualizar_lbl_periodo(self) -> None:
-        """Sincroniza la etiqueta del periodo con la selección del combo."""
-        self.lbl_periodo.configure(text=etiqueta_periodo(self.combo_periodo.get()))
+        """Sincroniza la etiqueta del periodo con el filtro efectivo."""
+        self.lbl_periodo.configure(text=etiqueta_periodo(self._periodo_efectivo()))
 
     def _ordenar_por(self, col: str) -> None:
         """Ordena las filas por `col` y re-pinta el tree."""
@@ -232,7 +240,7 @@ class MovimientosView(tk.Toplevel):
         estilo.map("Treeview", background=[("selected", "#0078d7")])
 
     def _cargar(self) -> None:
-        periodo = self.combo_periodo.get()
+        periodo = self._periodo_efectivo()
         self._actualizar_lbl_periodo()
         filas = consultas.obtener_movimientos(self.db, periodo=periodo, limit=2000)
 

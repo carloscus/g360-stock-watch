@@ -263,17 +263,39 @@ class ConfigDialog(tk.Toplevel):
             setattr(self.settings, clave, valor)
 
         # Sincronizar el inicio automático con Windows (HKCU Run, sin .env).
+        # Sin rollback transaccional: ante fallo informamos el estado parcial
+        # real (config ya guardada y aplicada) y cerramos el diálogo para no
+        # dejar al usuario creyendo que nada se aplicó.
+        deseado = bool(self._var_autostart.get())
         try:
-            autostart_activo = autostart.sincronizar(bool(self._var_autostart.get()))
+            aplicado = bool(autostart.sincronizar(deseado))
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Error", f"No se pudo cambiar el inicio con Windows: {exc}")
+            self._informar_guardado_parcial(str(exc))
+            return
+        # El store real captura OSError y devuelve el estado vigente: una
+        # discrepancia deseado≠aplicado también es un fallo parcial silencioso.
+        if aplicado != deseado:
+            estado = "activado" if aplicado else "desactivado"
+            self._informar_guardado_parcial(
+                f"el registro de Windows quedó {estado}"
+            )
             return
 
-        estado_autostart = "activado" if autostart_activo else "desactivado"
+        estado_autostart = "activado" if aplicado else "desactivado"
         messagebox.showinfo(
             "Guardado",
             "Configuración guardada en .env. Se aplica en el próximo chequeo.\n"
             f"Inicio con Windows: {estado_autostart}.",
+        )
+        self.destroy()
+
+    def _informar_guardado_parcial(self, motivo: str) -> None:
+        """Informa estado parcial (config guardada, autostart NO) y cierra."""
+        logger.warning("Configuración guardada pero autostart no aplicado: %s", motivo)
+        messagebox.showerror(
+            "Guardado parcial",
+            "Configuración guardada, pero el inicio automático NO se aplicó: "
+            f"{motivo}",
         )
         self.destroy()
 

@@ -20,6 +20,7 @@ from src.database import Database
 from src.ui.orden_tabla import (
     etiqueta_tipo,
     formatear_fecha,
+    texto_sin_datos,
     texto_ultima_actualizacion,
     texto_vacio_alertas,
 )
@@ -44,6 +45,14 @@ def _formatear_alerta(fila: dict) -> str:
     tipo = etiqueta_tipo(fila.get("alert_type", ""))
     sku = fila.get("sku", "")
     return f"{ts_fmt} · {tipo} · {sku}"
+
+
+def _texto_sin_datos_scheduler(scheduler, ahora=None) -> str:
+    """Aviso visible de XLS vacío según el estado del scheduler ('' si hay datos)."""
+    ts = getattr(scheduler, "sin_datos_desde", None)
+    if not ts:
+        return ""
+    return texto_sin_datos(ts, ahora=ahora)
 
 
 def _posicion_ventana(ancho_pantalla: int, alto_pantalla: int) -> tuple[int, int]:
@@ -110,19 +119,27 @@ class MiniPanel(ctk.CTkToplevel):
         )
         self.lbl_ultima.grid(row=2, column=0, padx=16, pady=(0, 12), sticky="w")
 
+        # Aviso de XLS vacío (oculto mientras haya datos frescos).
+        self.lbl_sin_datos = ctk.CTkLabel(
+            self, text="", text_color="#ffcc00",
+            font=("Segoe UI", 11, "bold"), anchor="w",
+        )
+        self.lbl_sin_datos.grid(row=3, column=0, padx=16, pady=(0, 8), sticky="w")
+        self.lbl_sin_datos.grid_remove()
+
         # Últimas alertas
         self.lbl_alertas_titulo = ctk.CTkLabel(
             self, text="Últimas alertas", font=("Segoe UI", 12, "bold")
         )
-        self.lbl_alertas_titulo.grid(row=3, column=0, padx=16, pady=(0, 4), sticky="w")
+        self.lbl_alertas_titulo.grid(row=4, column=0, padx=16, pady=(0, 4), sticky="w")
 
         self.frame_alertas = ctk.CTkScrollableFrame(self, corner_radius=6)
-        self.frame_alertas.grid(row=4, column=0, padx=16, pady=(0, 12), sticky="nsew")
-        self.grid_rowconfigure(4, weight=1)
+        self.frame_alertas.grid(row=5, column=0, padx=16, pady=(0, 12), sticky="nsew")
+        self.grid_rowconfigure(5, weight=1)
 
         # Botones de acceso rápido
         self.btn_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.btn_frame.grid(row=5, column=0, padx=16, pady=(0, 16), sticky="ew")
+        self.btn_frame.grid(row=6, column=0, padx=16, pady=(0, 16), sticky="ew")
         for i in range(3):
             self.btn_frame.grid_columnconfigure(i, weight=1)
 
@@ -182,6 +199,21 @@ class MiniPanel(ctk.CTkToplevel):
             self.lbl_ultima.configure(text=texto_ultima_actualizacion(ts))
         except Exception:  # noqa: BLE001
             logger.debug("No se pudo obtener último timestamp para el mini panel", exc_info=True)
+
+        # Aviso de XLS vacío (solo si el scheduler está sin datos frescos).
+        try:
+            lbl_sin_datos = getattr(self, "lbl_sin_datos", None)
+            if lbl_sin_datos is not None:
+                aviso = _texto_sin_datos_scheduler(
+                    getattr(self.tray, "scheduler", None)
+                )
+                if aviso:
+                    lbl_sin_datos.configure(text=aviso)
+                    lbl_sin_datos.grid()
+                else:
+                    lbl_sin_datos.grid_remove()
+        except Exception:  # noqa: BLE001
+            logger.debug("No se pudo refrescar el aviso de sin datos", exc_info=True)
 
         # Últimas 5 alertas.
         self._refrescar_lista_alertas()

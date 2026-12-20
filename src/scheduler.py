@@ -15,6 +15,11 @@ Flujo por chequeo (_check):
 
 Siembra y reinicio (crítico): el primer arranque solo siembra, 0 alertas y 0
 toasts. Un reinicio normal (baseline + prev existentes) detecta de inmediato.
+
+XLS vacío (0 filas parseadas, falla transitoria del ERP): NO se guarda snapshot
+ni se siembra; se conserva el último snapshot bueno + baseline y se expone
+`sin_datos_desde` (aviso ruidoso en log y estado visible en la UI). Al volver
+los datos se limpia el estado y se compara contra el último snapshot bueno.
 """
 
 from __future__ import annotations
@@ -31,6 +36,38 @@ from src.services.erp_client import ERPClient
 from src.services.notifier import notificar_lote
 
 logger = logging.getLogger(__name__)
+
+
+def _tiene_datos(stock_dict: dict | None) -> bool:
+    """True si el dict parseado trae al menos un SKU (XLS con datos)."""
+    if not stock_dict:
+        return False
+    return any(skus for skus in stock_dict.values())
+
+
+def _armar_stock(stock_dict: dict) -> tuple[dict[tuple[str, str], dict], list[StockItem]]:
+    """Normaliza {almacen: {sku: datos}} a stock_actual + lista de StockItem."""
+    stock_actual: dict[tuple[str, str], dict] = {}
+    items: list[StockItem] = []
+    for almacen, skus in stock_dict.items():
+        for sku, datos in skus.items():
+            stock_actual[(sku, almacen)] = datos
+            items.append(
+                StockItem(
+                    sku=sku,
+                    almacen=almacen,
+                    stock=int(datos.get("stock", 0)),
+                    predespacho=int(datos.get("predespacho", 0)),
+                    disponible=int(datos.get("disponible", 0)),
+                    descripcion=datos.get("descripcion", ""),
+                    um=datos.get("um", ""),
+                    linea=datos.get("linea", ""),
+                    grupo=datos.get("grupo", ""),
+                    tipo=datos.get("tipo", ""),
+                    familia=datos.get("familia", ""),
+                )
+            )
+    return stock_actual, items
 
 
 class Scheduler:
@@ -50,6 +87,8 @@ class Scheduler:
         self._ultimo_error: str | None = None
         self._ultimo_exito: datetime | None = None
         self._ultima_purga: datetime | None = None
+        # Primer ciclo con XLS vacío (None si hay datos frescos).
+        self._sin_datos_desde: datetime | None = None
         # Callback(alertas, sembrado, resumen) invocado tras cada check.
         self.on_check_callback = None
 
@@ -132,29 +171,16 @@ class Scheduler:
             if self._stop_event.is_set():
                 return
 
-            # Normalizar a clave (sku, almacen) -> datos.
-            stock_actual: dict[tuple[str, str], dict] = {}
-            items: list[StockItem] = []
+            # XLS vacío: conservar el último snapshot bueno (no persistir vacío
+            # ni re-sembrar) y avisar de forma ruidosa + visible.
+            if not _tiene_datos(stock_dict):
+                self._registrar_sin_datos(ahora)
+                return
+            # Los datos volvieron: se compara contra el último snapshot bueno.
+            self._sin_datos_desde = None
 
-            for almacen, skus in stock_dict.items():
-                for sku, datos in skus.items():
-                    clave = (sku, almacen)
-                    stock_actual[clave] = datos
-                    items.append(
-                        StockItem(
-                            sku=sku,
-                            almacen=almacen,
-                            stock=int(datos.get("stock", 0)),
-                            predespacho=int(datos.get("predespacho", 0)),
-                            disponible=int(datos.get("disponible", 0)),
-                            descripcion=datos.get("descripcion", ""),
-                            um=datos.get("um", ""),
-                            linea=datos.get("linea", ""),
-                            grupo=datos.get("grupo", ""),
-                            tipo=datos.get("tipo", ""),
-                            familia=datos.get("familia", ""),
-                        )
-                    )
+            # Normalizar a clave (sku, almacen) -> datos.
+            stock_actual, items = _armar_stock(stock_dict)
 
             # 2. stock_previo desde el último snapshot (ANTES de guardar).
             prev_rows = self.db.obtener_ultimo_snapshot()
@@ -196,6 +222,24 @@ class Scheduler:
                 len(alertas), resumen.get("toasts", 0), resumen.get("resumen", False),
             )
 
+    def _registrar_sin_datos(self, ahora: datetime) -> None:
+        """Marca el estado de XLS vacío sin tocar snapshot ni baseline.
+
+        Loguea warning en cada ciclo (aviso ruidoso) y conserva el timestamp
+        del primer ciclo vacío para mostrar "Sin datos desde HH:MM".
+        """
+        if self._sin_datos_desde is None:
+            self._sin_datos_desde = ahora
+        desde_iso = self._sin_datos_desde.isoformat(timespec="seconds")
+        logger.warning(
+            "XLS vacío: 0 filas de datos (posible falla transitoria del ERP); "
+            "se conserva el último snapshot bueno. Sin datos desde %s",
+            desde_iso,
+        )
+        self._notificar_callback(
+            [], sembrado=False, resumen={"sin_datos_desde": desde_iso}
+        )
+
     def _quizas_purgar(self, ahora: datetime) -> None:
         """Ejecuta la purga de snapshots 1 vez al día si corresponde."""
         dias = self.settings.retencion_dias
@@ -230,6 +274,11 @@ class Scheduler:
     @property
     def ultimo_exito(self):
         return self._ultimo_exito
+
+    @property
+    def sin_datos_desde(self) -> datetime | None:
+        """Primer ciclo con XLS vacío; None si hay datos frescos."""
+        return self._sin_datos_desde
 
     @property
     def fallos_consecutivos(self) -> int:

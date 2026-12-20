@@ -119,16 +119,36 @@ def _disponible_valido(datos: dict) -> int | None:
         return None
 
 
-def _normalizar_disponible(datos: dict) -> dict:
-    """Copia el ítem derivando D = max(0, S - P) si no trae disponible real."""
+def _normalizar_disponible(
+    datos: dict, almacen: str = "", sku: str = ""
+) -> dict:
+    """Copia el ítem derivando D = max(0, S - P) si no trae disponible real.
+
+    Un disponible real negativo (anomalía ERP) se clampea a 0 con warning.
+    """
     item = dict(datos)
-    if _disponible_valido(item) is None:
+    valor = _disponible_valido(item)
+    if valor is None:
         item["disponible"] = max(
             0,
             int(item.get("stock", 0)) - int(item.get("predespacho", 0)),
         )
         item["_disponible_derivado"] = True
+    else:
+        item["disponible"] = _disponible_clamped(valor, almacen, sku, "fuente unica")
     return item
+
+
+def _disponible_clamped(valor: int, almacen: str, sku: str, origen: str) -> int:
+    """DISPONIBLE real negativo -> 0 + warning ruidoso (anomalía del ERP)."""
+    if valor < 0:
+        logger.warning(
+            "DISPONIBLE negativo en fusion (%s) almacen=%s sku=%s: %d; "
+            "se clampea a 0",
+            origen, almacen, sku, valor,
+        )
+        return 0
+    return valor
 
 
 def _fusionar(
@@ -142,6 +162,8 @@ def _fusionar(
     reportes, se deriva UNA sola vez D = max(0, ΣS − ΣP) tras sumar stock y
     predespacho. Por eso se conservan los valores crudos hasta decidir la rama:
     derivar antes de fusionar ocultaría el déficit de la fuente faltante.
+    DISPONIBLE real negativo (anomalía del ERP) se clampea a 0 con warning,
+    igual que en el parser y la derivación max(0, ·).
     """
     resultado: dict[str, dict[str, dict]] = {}
     for almacen, items in a.items():
@@ -164,7 +186,11 @@ def _fusionar(
                 datos.get("predespacho", 0)
             )
             if d_existente is not None and d_nuevo is not None:
-                existente["disponible"] = d_existente + d_nuevo
+                # Clamp por componente: un negativo no debe restar al otro.
+                existente["disponible"] = (
+                    _disponible_clamped(d_existente, almacen, sku, "fuente A")
+                    + _disponible_clamped(d_nuevo, almacen, sku, "fuente B")
+                )
                 existente.pop("_disponible_derivado", None)
             else:
                 existente["disponible"] = max(
@@ -174,7 +200,7 @@ def _fusionar(
     # Ítems de una sola fuente: recién ahora se normaliza el disponible faltante.
     for almacen, items in resultado.items():
         for sku, datos in items.items():
-            items[sku] = _normalizar_disponible(datos)
+            items[sku] = _normalizar_disponible(datos, almacen, sku)
             # El sentinel es interno: no se filtra al resultado fusionado.
             items[sku].pop("_disponible_derivado", None)
     return resultado
