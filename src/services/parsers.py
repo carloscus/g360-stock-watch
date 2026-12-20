@@ -238,13 +238,13 @@ def parsear_stock_desde_xls(ruta: str) -> dict[str, dict[str, dict]]:
         col_categoria = COLUMNA_CATEGORIA
 
     tiene_categorias = _detectar_formato_con_categorias(filas, col_categoria)
+    # El estado de categorías arranca vacío y lo acumula SOLO el main-loop sobre
+    # la zona de datos (>= fila_datos). Antes había un pre-scan que recorría
+    # TODAS las filas antes del loop: dejaba el estado en la última categoría
+    # del archivo, y cualquier SKU anterior a la primera fila "LINEA:" heredaba
+    # esa categoría (leak). Las filas de categoría anteriores a fila_datos se
+    # ignoran: la zona de metadatos no produce registros.
     estado = _EstadoParseo()
-    if tiene_categorias:
-        for fila in filas:
-            if len(fila) > col_categoria:
-                cell = str(fila[col_categoria] or "").strip()
-                if _es_fila_categoria(cell):
-                    _aplicar_categoria(estado, cell)
 
     ancho = columnas.ancho_minimo
     # Regla F (única): por (almacén, sku) si TODAS las filas traen DISPONIBLE
