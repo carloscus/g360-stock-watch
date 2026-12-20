@@ -17,6 +17,7 @@ from src.config import Settings
 from src.models import campo_valido, campos_validos
 from src.ui.orden_tabla import (
     formatear_celda,
+    formatear_fecha,
     ordenar_filas,
     siguiente_orden,
     texto_encabezado,
@@ -37,6 +38,26 @@ _ANCHOS_EXISTENCIAS = {
     "disponible": 100, "predespacho": 100,
     "disponible_ves": 100, "predespacho_ves": 100,
 }
+
+# Columnas numéricas (lista explícita): alineación derecha.
+COLUMNAS_NUMERICAS_EXISTENCIAS = (
+    "disponible", "predespacho", "disponible_ves", "predespacho_ves",
+)
+
+
+def _ancla_columna(col: str) -> str:
+    """Ancla de celda: "e" en columnas numéricas, "w" en texto."""
+    return "e" if col in COLUMNAS_NUMERICAS_EXISTENCIAS else "w"
+
+
+def _texto_ultimo_snapshot(timestamp) -> str:
+    """Texto del header de snapshot con fecha canónica dd/mm HH:MM."""
+    return f"Último snapshot: {formatear_fecha(timestamp) or '—'}"
+
+
+def _texto_vacio(almacen) -> str:
+    """Literal único de estado vacío de existencias."""
+    return f"Sin datos para el almacén {almacen}."
 
 
 def _mostrar_referencia_ves(almacen: str, campos: tuple[str, ...]) -> bool:
@@ -102,12 +123,12 @@ class ExistenciasView(tk.Toplevel):
         tk.Label(top, text="Buscar:").grid(row=0, column=2, padx=(8, 4), sticky="e")
         self.ent_buscar = tk.Entry(top, width=24)
         self.ent_buscar.grid(row=0, column=3, sticky="e")
+        # Enter en la búsqueda ejecuta la misma acción que "Actualizar".
+        self.ent_buscar.bind("<Return>", lambda _e: self._cargar())
 
-        btn_buscar = tk.Button(top, text="Buscar", command=self._cargar)
-        btn_buscar.grid(row=0, column=4, padx=(6, 0))
-
+        # Solo un botón de carga: se quitó el "Buscar" duplicado (H5).
         btn_actualizar = tk.Button(top, text="Actualizar", command=self._cargar)
-        btn_actualizar.grid(row=0, column=5, padx=(6, 0))
+        btn_actualizar.grid(row=0, column=4, padx=(6, 0))
 
         # Tabla (columnas/anchos/encabezados en atributos de instancia para
         # que _pintar y _ordenar_por los usen).
@@ -119,7 +140,7 @@ class ExistenciasView(tk.Toplevel):
                 text=self._encabezados[col],
                 command=lambda c=col: self._ordenar_por(c),
             )
-            self.tree.column(col, width=self._anchos[col], anchor="w")
+            self.tree.column(col, width=self._anchos[col], anchor=_ancla_columna(col))
 
         self.tree.grid(row=2, column=0, padx=8, pady=6, sticky="nsew")
 
@@ -172,7 +193,7 @@ class ExistenciasView(tk.Toplevel):
                 self.tree.insert("", "end", values=valores)
         else:
             self.lbl_vacio.configure(
-                text=f"Sin datos para el almacén {self.settings.almacen_vista_defecto}."
+                text=_texto_vacio(self.settings.almacen_vista_defecto)
             )
             self.lbl_vacio.grid()
 
@@ -215,7 +236,7 @@ class ExistenciasView(tk.Toplevel):
             incluir_referencia_ves="disponible_ves" in self._columnas,
         )
 
-        self.lbl_ts.configure(text=f"Último snapshot: {timestamp or '—'}")
+        self.lbl_ts.configure(text=_texto_ultimo_snapshot(timestamp))
         self._filas = filas
 
         # Re-aplicar el orden activo si lo hay; si no, mantener el orden de la consulta.

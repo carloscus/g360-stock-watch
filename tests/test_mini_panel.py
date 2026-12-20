@@ -32,7 +32,7 @@ def test_formatear_alerta_valido():
         "alert_type": "TRANSFERENCIA_INSPECCION_VES",
         "sku": "ABC123",
     }
-    assert mini_panel_mod._formatear_alerta(fila) == "24/10 14:30 · TRANSFERENCIA_INSPECCION_VES · ABC123"
+    assert mini_panel_mod._formatear_alerta(fila) == "24/10 14:30 · TRANSF. INSPEC→VES · ABC123"
 
 
 def test_formatear_alerta_timestamp_invalido_no_lanza():
@@ -42,7 +42,7 @@ def test_formatear_alerta_timestamp_invalido_no_lanza():
 
 def test_formatear_alerta_sin_timestamp():
     fila = {"alert_type": "PRED_DESPACHO_QUEBRE", "sku": "Y9"}
-    assert mini_panel_mod._formatear_alerta(fila) == " · PRED_DESPACHO_QUEBRE · Y9"
+    assert mini_panel_mod._formatear_alerta(fila) == " · QUIEBRE · Y9"
 
 
 def test_posicion_ventana_esquina_inferior_derecha():

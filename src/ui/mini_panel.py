@@ -12,12 +12,17 @@ from __future__ import annotations
 
 import logging
 import tkinter as tk
-from datetime import datetime
 
 import customtkinter as ctk
 
 from src.config import Settings
 from src.database import Database
+from src.ui.orden_tabla import (
+    etiqueta_tipo,
+    formatear_fecha,
+    texto_ultima_actualizacion,
+    texto_vacio_alertas,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,15 +37,11 @@ TITULO = "Stock Watch — Panel rápido"
 def _formatear_alerta(fila: dict) -> str:
     """Formatea una alerta para el mini panel.
 
-    Formato: "dd/mm HH:MM · TIPO · SKU". Un timestamp inválido no lanza.
+    Formato: "dd/mm HH:MM · TIPO_LEGIBLE · SKU". Un timestamp inválido no lanza.
     """
     ts = fila.get("timestamp", "") or ""
-    try:
-        dt = datetime.fromisoformat(ts)
-        ts_fmt = dt.strftime("%d/%m %H:%M")
-    except (ValueError, TypeError):
-        ts_fmt = ts
-    tipo = fila.get("alert_type", "")
+    ts_fmt = formatear_fecha(ts)
+    tipo = etiqueta_tipo(fila.get("alert_type", ""))
     sku = fila.get("sku", "")
     return f"{ts_fmt} · {tipo} · {sku}"
 
@@ -178,9 +179,7 @@ class MiniPanel(ctk.CTkToplevel):
         # Última actualización.
         try:
             ts = self.db.obtener_ultimo_timestamp()
-            self.lbl_ultima.configure(
-                text=f"Última actualización: {ts}" if ts else "Última actualización: —"
-            )
+            self.lbl_ultima.configure(text=texto_ultima_actualizacion(ts))
         except Exception:  # noqa: BLE001
             logger.debug("No se pudo obtener último timestamp para el mini panel", exc_info=True)
 
@@ -217,11 +216,11 @@ class MiniPanel(ctk.CTkToplevel):
             alertas = self.db.obtener_alertas(limit=5)
         except Exception:  # noqa: BLE001 - DB puede no estar lista
             logger.debug("No se pudo leer alertas para el mini panel", exc_info=True)
-            self._mostrar_vacio("Sin alertas")
+            self._mostrar_vacio(texto_vacio_alertas())
             return
 
         if not alertas:
-            self._mostrar_vacio("Sin alertas")
+            self._mostrar_vacio(texto_vacio_alertas())
             return
 
         for idx, fila in enumerate(alertas):

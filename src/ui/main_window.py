@@ -12,7 +12,6 @@ controla la visibilidad con deiconify/withdraw. Cerrar con la X hace withdraw
 from __future__ import annotations
 
 import tkinter as tk
-from datetime import datetime
 
 import customtkinter as ctk
 
@@ -22,9 +21,16 @@ from src.scheduler import Scheduler
 from src.ui.config_dialog import ConfigDialog
 from src.ui.history_view import HistoryView
 from src.ui.orden_tabla import (
+    ETIQUETAS_TIPO as _ETIQUETAS_TIPO,
+    etiqueta_tipo as _etiqueta_tipo,
+    etiqueta_tipo,
+    formatear_cantidad,
+    formatear_fecha,
     ordenar_filas,
     siguiente_orden,
     texto_encabezado,
+    texto_ultima_actualizacion,
+    texto_vacio_alertas,
 )
 
 
@@ -46,16 +52,6 @@ def _recortar(texto: str, max_chars: int) -> str:
     return texto[: max_chars - 1] + "…"
 
 
-_ETIQUETAS_TIPO = {
-    "TRANSFERENCIA_INSPECCION_VES": "TRANSF. INSPEC→VES",
-    "TRANSFERENCIA_APT_VES": "TRANSF. APT→VES",
-    "INGRESO_APT": "INGRESO APT(40)",
-    "INGRESO_VES_EXTERNO": "INGRESO VES (ext.)",
-    "ENVIO_VES_121": "ENVÍO VES→121",
-    "PRED_DESPACHO_QUEBRE": "QUIEBRE",
-    "PREDESPACHO_ALTO": "PREDESPACHO ALTO",
-}
-
 # Columnas de la tabla de alertas: (etiqueta, ancho en px). Se comparte entre
 # _construir_ui (encabezados) y _refrescar_alertas (filas) para que los anchos
 # coincidan y no dependan de una variable local de un solo método.
@@ -72,15 +68,28 @@ COLUMNAS_ALERTAS = [
 ]
 
 
-def _etiqueta_tipo(alert_type: str) -> str:
-    """Mapea un alert_type a una etiqueta corta legible para la columna Tipo.
+def _valores_fila_alerta(a: dict) -> list[str]:
+    """Celdas de una fila de alerta: fecha canónica, etiqueta, SKU, descripción,
+    ruta, variación O/D y umbral (cantidades sin ".0" y None -> "—")."""
+    return [
+        formatear_fecha(a.get("timestamp", "")),
+        etiqueta_tipo(a.get("alert_type", "")),
+        a.get("sku", ""),
+        _recortar(a.get("descripcion", ""), 30),
+        f"{a.get('almacen_origen', '')} → {a.get('almacen_destino', '')}",
+        f"{formatear_cantidad(a.get('delta_stock_origen', 0))} / "
+        f"{formatear_cantidad(a.get('delta_stock_destino', 0))}",
+        formatear_cantidad(a.get("umbral_usado", 0)),
+    ]
 
-    Los tipos conocidos tienen una etiqueta fija; cualquier otro se recorta
-    con _recortar a 22 caracteres.
-    """
-    if alert_type in _ETIQUETAS_TIPO:
-        return _ETIQUETAS_TIPO[alert_type]
-    return _recortar(alert_type, 22)
+
+# Columnas numéricas (Variación O/D = 5, Umbral = 6): alineación derecha.
+_COLUMNAS_NUMERICAS_ALERTAS = (5, 6)
+
+
+def _ancla_columna_alerta(col_idx: int) -> str:
+    """Ancla de texto por columna: "e" derecha solo en columnas numéricas."""
+    return "e" if col_idx in _COLUMNAS_NUMERICAS_ALERTAS else "w"
 
 
 class MainWindow(ctk.CTk):
@@ -231,9 +240,7 @@ class MainWindow(ctk.CTk):
             self.lbl_estado.configure(text="● Iniciando", text_color="#ff8800")
 
         ts = self.db.obtener_ultimo_timestamp()
-        self.lbl_ultima.configure(
-            text=f"Última actualización: {ts}" if ts else "Última actualización: —"
-        )
+        self.lbl_ultima.configure(text=texto_ultima_actualizacion(ts))
 
         no_leidas = self.db.contar_alertas_no_leidas()
         self.badge.configure(text=f"{no_leidas} no leídas")
@@ -279,29 +286,29 @@ class MainWindow(ctk.CTk):
             if int(info.get("row", 0)) > 0:
                 widget.destroy()
 
+        if not alertas:
+            vacio = ctk.CTkLabel(
+                self.filas_frame,
+                text=texto_vacio_alertas(),
+                anchor="w",
+                font=("Segoe UI", 11, "italic"),
+                text_color="#888888",
+            )
+            vacio.grid(row=1, column=0, columnspan=8, padx=4, pady=8, sticky="w")
+            return
+
         for idx, a in enumerate(alertas, start=1):
             fila = ctk.CTkFrame(self.filas_frame, corner_radius=6, fg_color="#2b2b2b")
             fila.grid(row=idx, column=0, columnspan=8, padx=4, pady=2, sticky="ew")
             fila.grid_columnconfigure(6, weight=1)
 
-            ts = a.get("timestamp", "")
-            try:
-                ts_fmt = datetime.fromisoformat(ts).strftime("%d/%m %H:%M")
-            except ValueError:
-                ts_fmt = ts
-
-            valores = [
-                ts_fmt,
-                _etiqueta_tipo(a.get("alert_type", "")),
-                a.get("sku", ""),
-                _recortar(a.get("descripcion", ""), 30),
-                f"{a.get('almacen_origen', '')} → {a.get('almacen_destino', '')}",
-                f"{a.get('delta_stock_origen', 0)} / {a.get('delta_stock_destino', 0)}",
-                str(a.get("umbral_usado", 0)),
-            ]
+            valores = _valores_fila_alerta(a)
             for col, val in enumerate(valores):
                 lbl = ctk.CTkLabel(
-                    fila, text=val, anchor="w", font=("Segoe UI", 11),
+                    fila,
+                    text=val,
+                    anchor=_ancla_columna_alerta(col),
+                    font=("Segoe UI", 11),
                     width=COLUMNAS_ALERTAS[col][1],
                 )
                 lbl.grid(row=0, column=col, padx=4, pady=4, sticky="w")
