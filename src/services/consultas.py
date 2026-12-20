@@ -19,6 +19,36 @@ TIPOS_MOVIMIENTO = ("TRANSFERENCIA_INSPECCION_VES", "TRANSFERENCIA_APT_VES")
 # SIN CAMBIOS: MovimientosView sigue mostrando solo transferencias.
 # ENVIO_VES_121 y TRANSFERENCIA_INSPECCION_VES se usan para permanencia en 121.
 
+PERIODOS_VALIDOS = ("24h", "7d", "todo")
+# Fallbacks efectivos por consulta (fuente única; las vistas los usan también
+# para rotular el periodo, así la etiqueta nunca diverge del filtro real).
+PERIODO_DEFECTO_MOVIMIENTOS = "24h"
+PERIODO_DEFECTO_PERMANENCIAS = "todo"
+
+
+def resolver_periodo(periodo: str, defecto: str) -> str:
+    """Periodo efectivo de filtrado: desconocido -> `defecto`."""
+    return periodo if periodo in PERIODOS_VALIDOS else defecto
+
+
+def desde_de_periodo(
+    periodo: str,
+    ahora: datetime | None = None,
+    defecto: str = PERIODO_DEFECTO_MOVIMIENTOS,
+) -> datetime | None:
+    """Corte temporal (datetime) del periodo: 24h / 7d / todo -> None.
+
+    Fuente única de la ventana; periodo desconocido cae a `defecto`.
+    """
+    periodo = resolver_periodo(periodo, defecto)
+    if ahora is None:
+        ahora = datetime.now()
+    if periodo == "24h":
+        return ahora - timedelta(hours=24)
+    if periodo == "7d":
+        return ahora - timedelta(days=7)
+    return None
+
 
 def formatear_duracion(td: timedelta | None) -> str:
     """Formatea una duración timedelta en texto legible.
@@ -48,16 +78,12 @@ def formatear_duracion(td: timedelta | None) -> str:
 def obtener_movimientos(
     db: Database, periodo: str = "24h", limit: int = 2000
 ) -> list[dict]:
-    """Devuelve movimientos de transferencia filtrados por periodo."""
-    ahora = datetime.now()
-    if periodo == "24h":
-        desde = (ahora - timedelta(hours=24)).isoformat()
-    elif periodo == "7d":
-        desde = (ahora - timedelta(days=7)).isoformat()
-    elif periodo == "todo":
-        desde = None
-    else:
-        desde = (ahora - timedelta(hours=24)).isoformat()
+    """Devuelve movimientos de transferencia filtrados por periodo.
+
+    Un periodo desconocido cae al fallback de 24h (PERIODO_DEFECTO_MOVIMIENTOS).
+    """
+    desde_dt = desde_de_periodo(periodo)
+    desde = desde_dt.isoformat() if desde_dt is not None else None
 
     filas = db.obtener_alertas(
         limit=limit, tipos=list(TIPOS_MOVIMIENTO), desde=desde

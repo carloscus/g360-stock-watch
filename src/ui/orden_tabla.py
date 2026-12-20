@@ -182,12 +182,18 @@ def etiqueta_tipo(alert_type) -> str:
 
 
 def etiqueta_periodo(periodo: str) -> str:
-    """Etiqueta humana del periodo de filtro: 24h / 7d / todo."""
-    if periodo == "24h":
-        return "Últimas 24 horas"
+    """Etiqueta humana del periodo de filtro: 24h / 7d / todo.
+
+    Los periodos desconocidos caen al filtro por defecto de movimientos
+    (24h); antes devolvía "Todo" y la etiqueta mentía sobre el filtro real.
+    Las vistas con otro fallback (p. ej. permanencia = todo) resuelven su
+    periodo efectivo antes de pedir la etiqueta.
+    """
     if periodo == "7d":
         return "Últimos 7 días"
-    return "Todo"
+    if periodo == "todo":
+        return "Todo"
+    return "Últimas 24 horas"
 
 
 def texto_ultima_actualizacion(ts) -> str:
@@ -200,3 +206,25 @@ def texto_ultima_actualizacion(ts) -> str:
 def texto_vacio_alertas() -> str:
     """Literal único de estado vacío para tabla de alertas y mini panel."""
     return "Sin alertas."
+
+
+def texto_sin_datos(ts, ahora: datetime | None = None) -> str:
+    """Aviso visible de XLS vacío: "Sin datos desde HH:MM".
+
+    - Mismo día que `ahora` -> solo HH:MM (lo habitual en un corte transitorio).
+    - Otro día -> dd/mm HH:MM (coherente con `formatear_fecha`).
+    - Vacío / inválido -> "" (no inventa un aviso).
+    """
+    if not ts:
+        return ""
+    if isinstance(ts, datetime):
+        dt = ts
+    else:
+        try:
+            dt = datetime.fromisoformat(ts)
+        except (ValueError, TypeError):
+            return ""
+    referencia = ahora.date() if ahora is not None else datetime.now().date()
+    if dt.date() == referencia:
+        return f"Sin datos desde {dt.strftime('%H:%M')}"
+    return f"Sin datos desde {dt.strftime('%d/%m %H:%M')}"

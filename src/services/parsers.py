@@ -250,7 +250,8 @@ def parsear_stock_desde_xls(ruta: str) -> dict[str, dict[str, dict]]:
     # Regla F (única): por (almacén, sku) si TODAS las filas traen DISPONIBLE
     # numérico se suma el valor real; si alguna falta o no es utilizable se
     # acumulan S y P crudos y se deriva UNA vez al final D = max(0, ΣS − ΣP).
-    # Nada de clamp por fila.
+    # S/P se acumulan crudos, sin clamp por fila; el DISPONIBLE real negativo
+    # sí se clampea por celda (M5) con warning (anomalía del ERP).
     for fila in filas[columnas.fila_datos :]:
         _acumular_fila(estado, fila, columnas, col_categoria, tiene_categorias, ancho)
 
@@ -343,6 +344,14 @@ def _acumular_fila(
     if disp_celda is None:
         estado.sin_disponible.add(clave)
     else:
+        # DISPONIBLE negativo es anomalía del ERP: se clampea a 0 con warning
+        # ruidoso (misma semántica max(0, ·) que la derivación).
+        if disp_celda < 0:
+            logger.warning(
+                "DISPONIBLE negativo en almacen %s sku=%s: %d; se clampea a 0",
+                almacen, estado.ultimo_sku, disp_celda,
+            )
+            disp_celda = 0
         estado.disponible_real[clave] = (
             estado.disponible_real.get(clave, 0) + disp_celda
         )

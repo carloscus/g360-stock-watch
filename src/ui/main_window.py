@@ -29,6 +29,7 @@ from src.ui.orden_tabla import (
     ordenar_filas,
     siguiente_orden,
     texto_encabezado,
+    texto_sin_datos,
     texto_ultima_actualizacion,
     texto_vacio_alertas,
 )
@@ -228,11 +229,17 @@ class MainWindow(ctk.CTk):
             self._refrescar_alertas()
 
     def _refrescar_header(self) -> None:
-        # Estado del scheduler
+        # Estado del scheduler: error > XLS vacío (datos rancios) > activo/iniciando.
+        sin_datos = getattr(self.scheduler, "sin_datos_desde", None)
         if self.scheduler.ultimo_error:
             self.lbl_estado.configure(
                 text=f"● Error: {self.scheduler.ultimo_error[:60]}",
                 text_color="#ff4444",
+            )
+        elif sin_datos:
+            self.lbl_estado.configure(
+                text=f"● {texto_sin_datos(sin_datos)}",
+                text_color="#ff8800",
             )
         elif self.scheduler.ultimo_exito:
             self.lbl_estado.configure(text="● Activo", text_color="#00cc66")

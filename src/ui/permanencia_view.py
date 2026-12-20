@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from src.database import Database
 from src.services import consultas
@@ -64,7 +64,9 @@ class PermanenciaView(tk.Toplevel):
         btn_actualizar.grid(row=0, column=2, padx=(8, 0))
 
         self.lbl_periodo = tk.Label(
-            top, text=etiqueta_periodo(self.combo_periodo.get()), anchor="e"
+            top,
+            text=etiqueta_periodo(self._periodo_efectivo()),
+            anchor="e",
         )
         self.lbl_periodo.grid(row=0, column=3, padx=(8, 0), sticky="e")
 
@@ -108,8 +110,14 @@ class PermanenciaView(tk.Toplevel):
         self.lbl_vacio = tk.Label(self, text="", fg="#aaaaaa", bg="#2b2b2b")
         self.lbl_vacio.grid(row=4, column=0, columnspan=2, pady=4)
 
+    def _periodo_efectivo(self) -> str:
+        """Periodo efectivo del filtro local (desconocido -> todo)."""
+        return consultas.resolver_periodo(
+            self.combo_periodo.get(), consultas.PERIODO_DEFECTO_PERMANENCIAS
+        )
+
     def _actualizar_lbl_periodo(self) -> None:
-        self.lbl_periodo.configure(text=etiqueta_periodo(self.combo_periodo.get()))
+        self.lbl_periodo.configure(text=etiqueta_periodo(self._periodo_efectivo()))
 
     def _duracion_segundos(self, duracion) -> float | None:
         """Devuelve la duracion en segundos para ordenar; None si no hay duracion.
@@ -179,7 +187,7 @@ class PermanenciaView(tk.Toplevel):
                     ),
                 )
         else:
-            self.lbl_vacio.configure(text=_texto_vacio(self.combo_periodo.get()))
+            self.lbl_vacio.configure(text=_texto_vacio(self._periodo_efectivo()))
             self.lbl_vacio.grid()
 
     def _ordenar_por(self, col: str) -> None:
@@ -215,16 +223,13 @@ class PermanenciaView(tk.Toplevel):
 
     def _cargar(self) -> None:
         self._actualizar_lbl_periodo()
-        periodo = self.combo_periodo.get()
+        periodo = self._periodo_efectivo()
         filas = consultas.obtener_permanencias_121(self.db)
 
         ahora = datetime.now()
-        if periodo == "24h":
-            desde = ahora - timedelta(hours=24)
-        elif periodo == "7d":
-            desde = ahora - timedelta(days=7)
-        else:
-            desde = None
+        desde = consultas.desde_de_periodo(
+            periodo, ahora, consultas.PERIODO_DEFECTO_PERMANENCIAS
+        )
 
         for item in self.tree.get_children():
             self.tree.delete(item)
