@@ -132,11 +132,3 @@ def test_start_bat_prefiere_venv_y_mantiene_fallback_uv():
     assert "uv sync --extra dev" in bat
     assert "uv run python main.py" in bat
 
-
-def test_start_bat_prefiere_venv_y_mantiene_fallback_uv():
-    """start.bat prefiere el Python local del venv y conserva el fallback uv."""
-    bat = (_raiz() / "start.bat").read_text(encoding="utf-8")
-    assert r".venv\Scripts\python.exe" in bat
-    assert "uv sync --extra dev" in bat
-    assert "uv run python main.py" in bat
-
