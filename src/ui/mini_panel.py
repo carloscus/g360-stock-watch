@@ -11,6 +11,7 @@ derecha con margen 24 (sin topmost).
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 import tkinter as tk
 
 import customtkinter as ctk
@@ -167,9 +168,12 @@ class MiniPanel(ctk.CTkToplevel):
         """Clic en la X: withdraw (ocultar), no destruir."""
         self.withdraw()
 
-    def refrescar(self) -> None:
+    def refrescar(self, ahora: datetime | None = None) -> None:
         """Re-lee todo desde la DB y refresca la UI.
 
+        `ahora` es el instante de referencia para el aviso de "sin datos"
+        (solo cuando el scheduler está sin datos frescos). Si se omite, se
+        usa el comportamiento actual: fecha real del sistema.
         Tolerante a TclError (ventana ya no existe) y a fallos de DB
         (no romper el ciclo).
         """
@@ -205,7 +209,7 @@ class MiniPanel(ctk.CTkToplevel):
             lbl_sin_datos = getattr(self, "lbl_sin_datos", None)
             if lbl_sin_datos is not None:
                 aviso = _texto_sin_datos_scheduler(
-                    getattr(self.tray, "scheduler", None)
+                    getattr(self.tray, "scheduler", None), ahora=ahora
                 )
                 if aviso:
                     lbl_sin_datos.configure(text=aviso)

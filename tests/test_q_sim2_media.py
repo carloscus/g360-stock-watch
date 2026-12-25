@@ -420,13 +420,13 @@ def test_m3_mini_panel_aviso_sin_datos_y_se_oculta_al_volver():
     panel.frame_alertas = _FakeFrameAlertas()
     panel._refrescar_lista_alertas = lambda: None
 
-    panel.refrescar()
+    panel.refrescar(ahora=ahora)
     texto = panel.lbl_sin_datos.configured[-1]["text"]
     assert texto == "Sin datos desde 09:03"
     assert panel.lbl_sin_datos.grid_calls >= 1
 
     panel.tray = SimpleNamespace(scheduler=SimpleNamespace(sin_datos_desde=None))
-    panel.refrescar()
+    panel.refrescar(ahora=ahora)
     assert panel.lbl_sin_datos.grid_removed >= 1
 
 
