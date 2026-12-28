@@ -45,6 +45,28 @@ Señales (D = disponible; registro ausente D=0):
 - SKU nuevo SOLO en destino NO dispara transferencia (no hay Δo > 0).
 - SKU ausente del actual: no se itera, sin alerta. SKU ausente de prev: prev=0.
 - Movimiento que persiste: sig_cum_previo verdadero → no re-alerta.
+- SALIDA_NO_EXPLICADA (Q-042): caída de D en A ∈ {"121","40"} no compensada por
+  suba en VES. Para cada A (orden fijo "121","40") y cada SKU en A:
+    caida_int  = max(0, D_prev,A − D_curr,A)
+    suba_ves   = max(0, D_curr,VES − D_prev,VES)
+    res_int    = caida_int − suba_ves
+    cum_caida  = max(0, D_base,A − D_curr,A)
+    cum_suba   = max(0, D_curr,VES − D_base,VES)
+    res_cum    = cum_caida − cum_suba
+    res_cum_prev = max(0, D_base,A − D_prev,A) − max(0, D_prev,VES − D_base,VES)
+  Disparo reusa _firma_ingreso(res_int, res_cum, res_cum_prev, prev_a, base_a,
+  abs_a, pct_a) (exige d>0, d>=abs y d>=pct*ref con ref<=0 solo abs). delta de
+  salida es POSITIVO (magnitud de la caída, consistente con transferencias).
+  SKU nuevo en A (no en prev) → se salta (no evalúa). SKU nuevo en baseline →
+  se pasa base_a=prev_a, por lo que res_cum ≡ res_int y res_cum_prev = 0, lo que
+  no aporta un disparo de acumulado nuevo (el disparo, si corresponde, sale por
+  la rama del intervalo). VES y 129 nunca son A. Sin toast (no está en
+  TIPOS_TOAST ni PRIORIDAD). ΔVES es NETO de ventas (limitación aceptada:
+  véase RIESGOS ACEPTADOS / SALIDA_NO_EXPLICADA más abajo).
+  Mapeo de campos: delta_stock_origen = magnitud positiva de la caída;
+  delta_stock_destino = 0; almacen_origen = A; almacen_destino = "";
+  predespacho_valor = _predespacho_valido(datos_a, A) (0 en 121, predespacho en
+  40 si aplica); stock_actual = D_curr,A; umbral_usado = float(abs_a).
 
 Mapeo de campos de Alert (nombres de columna legacy, ver Alert):
   | Tipo                              | stock_actual | predespacho_valor              | deltas            |
@@ -59,6 +81,18 @@ señales falsas (ej. 121 P:0→300 y VES P:300→0 con stock constante ⇒
 transferencia falsa con ratio 1.0; cancelación de compromiso en 40 ⇒ ingreso
 APT falso) o enmascarar reales (residual VES). Se acepta sin guard; los tests
 lo documentan explícitamente.
+
+RIESGOS ACEPTADOS — SALIDA_NO_EXPLICADA (Q-042):
+(a) ΔVES neto de ventas: un tránsito A→VES consumido en el mismo ciclo puede
+    figurar como salida no explicada (falso positivo).
+(b) una entrada concurrente en VES (producción/reposición) puede compensar
+    una salida real (falso negativo).
+(c) consumo/venta en VES puede enmascarar una salida real (falso negativo).
+(d) la compensación es neta entre snapshots y no prueba causalidad.
+(e) la rama acumulada reporta residual vs baseline (no delta del intervalo),
+    igual que ingresos.
+(f) VES excluido porque su caída es consumo/venta normal; 129 excluido por
+    alcance.
 """
 
 from __future__ import annotations
@@ -225,6 +259,126 @@ def _residual_ves(
     res_cum_prev = prev_cum_ves - max(0, -prev_cum_40) - max(0, -prev_cum_121)
 
     return res_int, res_cum, res_cum_prev
+
+
+def _residual_salida(
+    curr_a: int,
+    prev_a: int,
+    base_a: int,
+    curr_ves: int,
+    prev_ves: int,
+    base_ves: int,
+) -> tuple[int, int, int]:
+    """Residual de salida no explicada de A contra VES.
+
+    Con ΔX = curr−prev y cumX = curr−base:
+      caida_int  = max(0, prev_a − curr_a)
+      suba_ves   = max(0, curr_ves − prev_ves)
+      res_int    = caida_int − suba_ves
+      cum_caida  = max(0, base_a − curr_a)
+      cum_suba   = max(0, curr_ves − base_ves)
+      res_cum    = cum_caida − cum_suba
+      res_cum_prev = max(0, base_a − prev_a) − max(0, prev_ves − base_ves)
+
+    Todos los argumentos son DISPONIBLE (D) de cada almacén.
+    ΔVES es NETO de ventas (limitación aceptada: véase docstring del módulo,
+    sección RIESGOS ACEPTADOS / señal SALIDA_NO_EXPLICADA).
+    Devuelve (res_int, res_cum, res_cum_prev).
+    """
+    caida_int = max(0, prev_a - curr_a)
+    suba_ves_int = max(0, curr_ves - prev_ves)
+    res_int = caida_int - suba_ves_int
+
+    cum_caida = max(0, base_a - curr_a)
+    cum_suba = max(0, curr_ves - base_ves)
+    res_cum = cum_caida - cum_suba
+
+    res_cum_prev = max(0, base_a - prev_a) - max(0, prev_ves - base_ves)
+
+    return res_int, res_cum, res_cum_prev
+
+
+def _alertas_salida_no_explicada(
+    db: Database,
+    stock_actual: dict[tuple[str, str], dict],
+    stock_previo: dict[tuple[str, str], dict],
+    baselines: dict[tuple[str, str], dict],
+    skus_actual_por_alm: dict[str, set[str]],
+    umbrales: dict[str, tuple[int, float]],
+    ahora: datetime,
+    dedupe_ventana_segundos: int,
+) -> list[Alert]:
+    """SALIDA_NO_EXPLICADA: caída de D en A ∈ {"121","40"} no compensada por suba en VES.
+
+    Umbrales híbridos por almacén A: {"121": (abs, pct), "40": (abs, pct)}.
+    Se reusa _firma_ingreso TAL CUAL con (res_int, res_cum, res_cum_prev,
+    prev_a, base_a, abs_a, pct_a). Sin toast.
+    """
+    nuevas: list[Alert] = []
+    for almacen in ("121", "40"):
+        umbral = umbrales.get(almacen)
+        if umbral is None:
+            continue
+        abs_a, pct_a = umbral
+        for sku in sorted(skus_actual_por_alm.get(almacen, set())):
+            # Guarda de SKU nuevo: si no estaba en prev, no se evalúa.
+            if (sku, almacen) not in stock_previo:
+                continue
+
+            datos_a = _buscar_stock(stock_actual, sku, almacen)
+            curr_a = _disponible_registro(stock_actual, sku, almacen)
+            prev_a = _disponible_registro(stock_previo, sku, almacen)
+            base_a = _disponible_registro(baselines, sku, almacen)
+
+            curr_ves = _disponible_registro(stock_actual, sku, "VES")
+            prev_ves = _disponible_registro(stock_previo, sku, "VES")
+            base_ves = _disponible_registro(baselines, sku, "VES")
+
+            # VES ausente en cualquiera de los tres → D=0 (disponible_registro
+            # ya devuelve 0 si falta el registro).
+
+            if (sku, almacen) not in baselines:
+                # SKU nuevo en baseline: forzar acumulados a 0 para no disparar
+                # por acumulado; base_a puede pasarse como prev_a.
+                res_int, res_cum, res_cum_prev = _residual_salida(
+                    curr_a, prev_a, prev_a, curr_ves, prev_ves, prev_ves,
+                )
+            else:
+                res_int, res_cum, res_cum_prev = _residual_salida(
+                    curr_a, prev_a, base_a, curr_ves, prev_ves, base_ves,
+                )
+
+            dispara, delta_reportado = _firma_ingreso(
+                res_int, res_cum, res_cum_prev, prev_a, base_a, abs_a, pct_a,
+            )
+            if not dispara:
+                continue
+
+            if dedupe_ventana_segundos > 0 and db.existe_alerta_reciente(
+                "SALIDA_NO_EXPLICADA", sku, almacen, "", dedupe_ventana_segundos
+            ):
+                continue
+
+            alerta = Alert(
+                timestamp=ahora,
+                alert_type="SALIDA_NO_EXPLICADA",
+                sku=sku,
+                descripcion=datos_a.get("descripcion", ""),
+                almacen_origen=almacen,
+                almacen_destino="",
+                delta_stock_origen=delta_reportado,
+                delta_stock_destino=0,
+                predespacho_valor=_predespacho_valido(datos_a, almacen),
+                stock_actual=curr_a,
+                umbral_usado=float(abs_a),
+            )
+            alerta.id = db.insertar_alerta(alerta)
+            nuevas.append(alerta)
+            logger.info(
+                "Salida no explicada detectada: sku=%s almacen=%s delta=%d curr=%d umbral=%d",
+                sku, almacen, delta_reportado, curr_a, abs_a,
+            )
+    return nuevas
 
 
 def _alertas_transferencias(
@@ -547,20 +701,33 @@ def detectar(
     umbrales_predespacho: dict[str, int] | None = None,
     dedupe_ventana_segundos: int = 0,
     umbrales_ingreso: dict[str, UmbralIngreso] | None = None,
+    umbrales_salida_no_explicada: dict[str, tuple[int, float]] | None = None,
 ) -> list[Alert]:
     """Ejecuta la detección sobre stock_actual vs stock_previo y baseline.
 
     Contrato detallado en el docstring del módulo. Secciones (en orden):
       1. Transferencias por par vigilado (TRANSFERENCIA_*, ENVIO_VES_121).
-      2. Ingresos (INGRESO_APT, INGRESO_VES_EXTERNO).
-      3. Predespacho alto (PREDESPACHO_ALTO) y quiebre (PRED_DESPACHO_QUEBRE),
+      2. SALIDA_NO_EXPLICADA (Q-042): caída de D en 121/40 no compensada por VES.
+      3. Ingresos (INGRESO_APT, INGRESO_VES_EXTERNO).
+      4. Predespacho alto (PREDESPACHO_ALTO) y quiebre (PRED_DESPACHO_QUEBRE),
          solo en almacenes donde "predespacho" es campo válido.
+
+    `umbrales_salida_no_explicada`:
+      - None  → defaults {"121": (30, 0.15), "40": (100, 0.20)}
+      - {}    → señal desactivada (no se llama al evaluador)
+      - dict  → umbrales efectivos por almacén.
 
     Retorna la lista de alertas nuevas insertadas en la DB.
     """
     watch_pairs = watch_pairs or WATCH_PAIRS
     umbrales_predespacho = umbrales_predespacho or UMBRALES_PREDESPACHO
     umbrales_ingreso = umbrales_ingreso or UMBRALES_INGRESO
+    # Semántica explícita con is None: None => defaults, {} => desactivado.
+    if umbrales_salida_no_explicada is None:
+        umbrales_salida_no_explicada = {
+            "121": (30, 0.15),
+            "40": (100, 0.20),
+        }
     ahora = datetime.now()
     nuevas: list[Alert] = []
 
@@ -581,6 +748,13 @@ def detectar(
         db, stock_actual, stock_previo, baselines, watch_pairs,
         skus_actual_por_alm, ahora, dedupe_ventana_segundos,
     ))
+
+    # SALIDA_NO_EXPLICADA (después de transferencias, antes de ingresos).
+    if umbrales_salida_no_explicada:  # {} desactiva la señal
+        nuevas.extend(_alertas_salida_no_explicada(
+            db, stock_actual, stock_previo, baselines, skus_actual_por_alm,
+            umbrales_salida_no_explicada, ahora, dedupe_ventana_segundos,
+        ))
 
     umbral_apt = umbrales_ingreso.get("ingreso_apt")
     if umbral_apt is not None:
@@ -665,6 +839,23 @@ def _umbrales_ingreso_desde_settings(settings) -> dict[str, UmbralIngreso]:
     }
 
 
+def _umbrales_salida_no_explicada_desde_settings(settings=None) -> dict[str, tuple[int, float]]:
+    """Umbrales híbridos de SALIDA_NO_EXPLICADA desde Settings (defaults seguros).
+
+    Devuelve {"121": (abs, pct), "40": (abs, pct)}.
+    """
+    return {
+        "121": (
+            getattr(settings, "umbral_salida_121_abs", 30),
+            getattr(settings, "umbral_salida_121_pct", 0.15),
+        ),
+        "40": (
+            getattr(settings, "umbral_salida_40_abs", 100),
+            getattr(settings, "umbral_salida_40_pct", 0.20),
+        ),
+    }
+
+
 def _umbrales_predespacho_desde_settings(settings) -> dict[str, int]:
     # 121 omitido a propósito: predespacho no es campo válido allí y la
     # supresión deriva de CAMPOS_VALIDOS_POR_ALMACEN. El setting
@@ -690,4 +881,5 @@ def ejecutar_check(
         umbrales_predespacho=_umbrales_predespacho_desde_settings(settings),
         dedupe_ventana_segundos=getattr(settings, "dedupe_ventana_segundos", 0),
         umbrales_ingreso=_umbrales_ingreso_desde_settings(settings),
+        umbrales_salida_no_explicada=_umbrales_salida_no_explicada_desde_settings(settings),
     )

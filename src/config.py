@@ -40,6 +40,13 @@ class Settings(BaseSettings):
     umbral_abs_apt_ves: int = Field(100, ge=0)
     umbral_pct_apt_ves: float = Field(0.20, ge=0.0, le=1.0)
 
+    # ── Umbrales híbridos de salida no explicada (Q-042) ─────────────
+    # Caída de disponible en 121/40 no compensada por suba en VES.
+    umbral_salida_121_abs: int = Field(30, ge=0)
+    umbral_salida_121_pct: float = Field(0.15, ge=0.0, le=1.0)
+    umbral_salida_40_abs: int = Field(100, ge=0)
+    umbral_salida_40_pct: float = Field(0.20, ge=0.0, le=1.0)
+
     # ── Correlación entre origen y destino ───────────────────────────
     umbral_correlacion_min: float = Field(0.7, ge=0.0, le=2.0)
     umbral_correlacion_max: float = Field(1.3, ge=0.0, le=2.0)

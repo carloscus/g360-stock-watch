@@ -49,6 +49,7 @@ def test_mapa_etiquetas_tipo_es_unico_y_completo():
         "ENVIO_VES_121": "ENVÍO VES→121",
         "PRED_DESPACHO_QUEBRE": "QUIEBRE",
         "PREDESPACHO_ALTO": "PREDESPACHO ALTO",
+        "SALIDA_NO_EXPLICADA": "SALIDA NO EXPLICADA",
     }
     assert ot.ETIQUETAS_TIPO == esperado
     # main_window re-exporta los mismos objetos (no duplica el mapa).

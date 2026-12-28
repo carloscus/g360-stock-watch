@@ -228,8 +228,11 @@ def test_delta_d_negativo_no_alerta(tmp_path):
         ("SKU001", "VES"): {"stock": 1050, "disponible": 50, "predespacho": 0, "descripcion": "ITEM"},
     }
     # delta_o=50, delta_d=-50. entrada_significativa=False.
+    # (121 cae 50, VES baja => res_int=50 => SALIDA_NO_EXPLICADA dispara;
+    #  esta prueba solo verifica que no haya transferencia con delta_d<0).
     alertas = detectar(db, stock_actual, prev, watch_pairs=[_par()])
-    assert len(alertas) == 0
+    transfer = [a for a in alertas if a.alert_type == "TRANSFERENCIA_INSPECCION_VES"]
+    assert len(transfer) == 0
 
 
 def test_umbrales_guardados_en_alerta(tmp_path):

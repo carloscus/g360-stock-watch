@@ -149,6 +149,59 @@ def test_defaults_ingresos_y_envio_coinciden_con_env_example():
     assert s.umbral_envio_ves_121_pct == 0.15
 
 
+def test_defaults_salida_no_explicada_coinciden_con_env_example():
+    """Defaults de las 4 variables de salida no explicada coinciden con .env.example."""
+    s = Settings(_env_file=None)
+    assert s.umbral_salida_121_abs == 30
+    assert s.umbral_salida_121_pct == 0.15
+    assert s.umbral_salida_40_abs == 100
+    assert s.umbral_salida_40_pct == 0.20
+
+
+def test_settings_lee_env_salida_no_explicada(tmp_path, monkeypatch):
+    """Settings(_env_file=tmp) lee S1_UMBRAL_SALIDA_* del .env."""
+    env = _escribir_env(
+        tmp_path,
+        "S1_UMBRAL_SALIDA_121_ABS=50\n"
+        "S1_UMBRAL_SALIDA_121_PCT=0.25\n"
+        "S1_UMBRAL_SALIDA_40_ABS=200\n"
+        "S1_UMBRAL_SALIDA_40_PCT=0.50\n",
+    )
+    s = Settings(_env_file=str(env))
+    assert s.umbral_salida_121_abs == 50
+    assert s.umbral_salida_121_pct == 0.25
+    assert s.umbral_salida_40_abs == 200
+    assert s.umbral_salida_40_pct == 0.50
+
+
+def test_salida_121_abs_negativo_lanza_validacion_error(tmp_path, monkeypatch):
+    """S1_UMBRAL_SALIDA_121_ABS < 0 => ValidationError."""
+    env = _escribir_env(tmp_path, "S1_UMBRAL_SALIDA_121_ABS=-1\n")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(env))
+
+
+def test_salida_40_abs_negativo_lanza_validacion_error(tmp_path, monkeypatch):
+    """S1_UMBRAL_SALIDA_40_ABS < 0 => ValidationError."""
+    env = _escribir_env(tmp_path, "S1_UMBRAL_SALIDA_40_ABS=-5\n")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(env))
+
+
+def test_salida_121_pct_negativo_lanza_validacion_error(tmp_path, monkeypatch):
+    """S1_UMBRAL_SALIDA_121_PCT < 0 => ValidationError."""
+    env = _escribir_env(tmp_path, "S1_UMBRAL_SALIDA_121_PCT=-0.1\n")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(env))
+
+
+def test_salida_40_pct_mayor_que_uno_lanza_validacion_error(tmp_path, monkeypatch):
+    """S1_UMBRAL_SALIDA_40_PCT > 1 => ValidationError."""
+    env = _escribir_env(tmp_path, "S1_UMBRAL_SALIDA_40_PCT=1.5\n")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=str(env))
+
+
 def test_pct_fuera_de_rango_lanza_validacion_error(tmp_path, monkeypatch):
     """umbral_ingreso_apt_pct > 1.0 => ValidationError."""
     env = _escribir_env(tmp_path, "S1_UMBRAL_INGRESO_APT_PCT=1.5\n")

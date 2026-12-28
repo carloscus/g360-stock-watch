@@ -95,7 +95,11 @@ def test_no_detecta_transferencia_sin_correlacion(tmp_path):
     }
 
     alertas = detectar(db, stock_actual, prev)
-    assert len(alertas) == 0
+    transfer = [a for a in alertas if a.alert_type == "TRANSFERENCIA_INSPECCION_VES"]
+    # 121 cae 150, VES sube 5 => res_int=145 => SALIDA_NO_EXPLICADA dispara
+    # (comportamiento correcto de Q-042; esta prueba solo verifica que no haya
+    # transferencia sin correlación).
+    assert len(transfer) == 0
 
 
 def test_no_detecta_transferencia_umbral_origen_bajo(tmp_path):
@@ -115,7 +119,10 @@ def test_no_detecta_transferencia_umbral_origen_bajo(tmp_path):
     }
 
     alertas = detectar(db, stock_actual, prev)
-    assert len(alertas) == 0
+    transfer = [a for a in alertas if a.alert_type == "TRANSFERENCIA_INSPECCION_VES"]
+    salida = [a for a in alertas if a.alert_type == "SALIDA_NO_EXPLICADA"]
+    assert len(transfer) == 0
+    assert len(salida) == 0
 
 
 def test_detecta_predespacho_alto_ves(tmp_path):
@@ -242,14 +249,20 @@ def test_movimiento_persistente_no_realerta(tmp_path):
         ("SKU001", "VES"): {"stock": 1150, "disponible": 150, "predespacho": 0, "descripcion": "ITEM"},
     }
 
-    # Primera detección: 1 alerta.
+    # Primera detección: 1 alerta (transferencia).
     a1 = detectar(db, stock_actual, prev)
-    assert len(a1) == 1
+    transfer1 = [a for a in a1 if a.alert_type == "TRANSFERENCIA_INSPECCION_VES"]
+    salida1 = [a for a in a1 if a.alert_type == "SALIDA_NO_EXPLICADA"]
+    assert len(transfer1) == 1
+    assert len(salida1) == 0
 
     # Segunda ronda: prev = estado ya movido, curr igual → sin re-alerta.
     prev2 = dict(stock_actual)
     a2 = detectar(db, stock_actual, prev2)
-    assert len(a2) == 0
+    transfer2 = [a for a in a2 if a.alert_type == "TRANSFERENCIA_INSPECCION_VES"]
+    salida2 = [a for a in a2 if a.alert_type == "SALIDA_NO_EXPLICADA"]
+    assert len(transfer2) == 0
+    assert len(salida2) == 0
 
 
 def test_movimiento_nuevo_encima_alerta(tmp_path):
@@ -296,7 +309,10 @@ def test_sku_nuevo_solo_destino_no_transferencia(tmp_path):
     }
 
     alertas = detectar(db, stock_actual, prev)
-    assert len(alertas) == 0
+    transfer = [a for a in alertas if a.alert_type == "TRANSFERENCIA_INSPECCION_VES"]
+    salida = [a for a in alertas if a.alert_type == "SALIDA_NO_EXPLICADA"]
+    assert len(transfer) == 0
+    assert len(salida) == 0
 
 
 def test_ratio_limites(tmp_path):
@@ -327,20 +343,28 @@ def test_ratio_limites(tmp_path):
     prev = _prev(baseline_items)
 
     # curr 100/170: delta_o=100, delta_d=70, ratio=0.70 -> dentro -> alerta.
+    #   (121 cae 100, VES sube 70 => res_int=30 => también SALIDA_NO_EXPLICADA;
+    #    contamos solo transferencias para no acoplar al conteo total).
     stock_actual = {
         ("SKU001", "121"): {"stock": 1100, "disponible": 100, "predespacho": 0, "descripcion": "ITEM"},
         ("SKU001", "VES"): {"stock": 1170, "disponible": 170, "predespacho": 0, "descripcion": "ITEM"},
     }
-    assert len(detectar(db, stock_actual, prev, watch_pairs=[par])) == 1
+    al = detectar(db, stock_actual, prev, watch_pairs=[par])
+    assert len([a for a in al if a.alert_type == "TRANSFER_TEST"]) == 1
 
     # curr 100/230: delta_o=100, delta_d=130, ratio=1.30 -> dentro -> alerta.
     stock_actual[("SKU001", "VES")]["disponible"] = 230
-    assert len(detectar(db, stock_actual, prev, watch_pairs=[par])) == 1
+    al = detectar(db, stock_actual, prev, watch_pairs=[par])
+    assert len([a for a in al if a.alert_type == "TRANSFER_TEST"]) == 1
 
     # curr 100/165: delta_o=100, delta_d=65, ratio=0.65 -> fuera -> sin alerta.
+    #   (121 cae 100, VES sube 65 => res_int=35 => SALIDA_NO_EXPLICADA, pero
+    #    transferencia no; contamos solo transferencias).
     stock_actual[("SKU001", "VES")]["disponible"] = 165
-    assert len(detectar(db, stock_actual, prev, watch_pairs=[par])) == 0
+    al = detectar(db, stock_actual, prev, watch_pairs=[par])
+    assert len([a for a in al if a.alert_type == "TRANSFER_TEST"]) == 0
 
     # curr 100/231: delta_o=100, delta_d=131, ratio=1.31 -> fuera -> sin alerta.
     stock_actual[("SKU001", "VES")]["disponible"] = 231
-    assert len(detectar(db, stock_actual, prev, watch_pairs=[par])) == 0
+    al = detectar(db, stock_actual, prev, watch_pairs=[par])
+    assert len([a for a in al if a.alert_type == "TRANSFER_TEST"]) == 0
