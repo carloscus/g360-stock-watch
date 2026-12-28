@@ -1,5 +1,6 @@
-"""Tests de Q-039: columnas Predespacho/Stock act./Estado en tabla de alertas,
-filtro "Solo no leídas" e índices/anchos derivados de COLUMNAS_ALERTAS.
+"""Tests de Q-041 (adaptados de Q-039): columnas de la tabla de alertas,
+índices/anchos derivados de COLUMNAS_ALERTAS, valores de fila, helpers de
+disponible/predespacho y botón de acción.
 
 Offline, sin Tk real: helpers puros + instancias vía object.__new__ y fakes que
 capturan kwargs de grid y de los widgets ctk (sin instanciar CTk reales).
@@ -17,12 +18,16 @@ from src.ui.main_window import (
     ANCHO_UTIL_ALERTAS,
     _COL_ACCION,
     _COL_DESCRIPCION,
-    _COL_ESTADO,
+    _COL_DISP_PRED,
+    _almacen_alerta,
     _ancla_columna_alerta,
-    _estado_alerta,
-    _estilo_estado_alerta,
+    _celda_disp_pred,
+    _disponible_alerta,
     _indice_columna_alerta,
     _predespacho_alerta,
+    _texto_boton_leida,
+    _texto_umbral_alerta,
+    _texto_variacion_alerta,
     _valores_fila_alerta,
 )
 
@@ -184,88 +189,149 @@ def _instanciar_mw(monkeypatch):
 
 # ── 1: orden y presupuesto de columnas ─────────────────────────────────
 
-def test_columnas_alertas_q039_orden_y_presupuesto():
-    assert len(COLUMNAS_ALERTAS) == 11
+def test_columnas_alertas_q041_orden_y_presupuesto():
+    assert len(COLUMNAS_ALERTAS) == 9
     assert COLUMNAS_ALERTAS == [
         ("Hora", 64),
         ("Tipo", 104),
         ("SKU", 44),
-        ("Descripción", 130),
-        ("Origen → Destino", 76),
+        ("Descripción", 204),
+        ("Almacén", 64),
         ("Variación O/D", 92),
-        ("Predesp.", 70),
-        ("Stock act.", 70),
-        ("Umbral", 44),
-        ("Estado", 52),
+        ("Disp. / Pred.", 112),
+        ("Umbral", 54),
         ("", 46),
     ]
     total = sum(ancho for _, ancho in COLUMNAS_ALERTAS)
-    assert total == 792
+    assert total == 784
     assert total + 2 * PADX_FILA_ALERTA * len(COLUMNAS_ALERTAS) <= ANCHO_UTIL_ALERTAS
     assert total <= 850
 
 
 # ── 2: valores de fila ──────────────────────────────────────────────────
 
-def test_valores_fila_alerta_q039_incluye_predespacho_stock_y_estado():
+def test_valores_fila_alerta_q041_ocho_celdas():
     valores = _valores_fila_alerta(_alerta())
-    assert len(valores) == 10
+    assert len(valores) == 8
     assert valores[0] == "24/10 14:30"
     assert valores[1] == "TRANSF. INSPEC→VES"
     assert valores[2] == "ABC123"
-    assert valores[3] == mw._recortar("x" * 40, 20)
-    assert valores[4] == "VES → VES"
+    assert valores[3] == mw._recortar("x" * 40, 22)
+    # Almacén propio: origen en transferencias -> "VES" (código, no nombre).
+    assert valores[4] == "VES"
     assert valores[5] == "12 / 5"
-    assert valores[6] == "40"  # Predespacho
-    assert valores[7] == "100"  # Stock act.
-    assert valores[8] == "30"  # Umbral
-    assert valores[9] == "No leída"  # Estado
+    # Celda compuesta "disp / pred": disponible VES=100, predespacho VES=40.
+    assert valores[6] == "100 / 40"
+    assert valores[7] == "30"
 
 
-def test_predespacho_alerta_no_aplicable_no_se_inventa_cero():
+def test_valores_fila_alerta_almacen_destino_en_ingreso():
+    # INGRESO_APT: almacén propio = destino (40).
+    valores = _valores_fila_alerta(_alerta(alert_type="INGRESO_APT", almacen_origen="", almacen_destino="40"))
+    assert valores[4] == "40"
+    # INGRESO_VES_EXTERNO: almacén propio = destino (VES).
+    valores = _valores_fila_alerta(_alerta(alert_type="INGRESO_VES_EXTERNO", almacen_origen="", almacen_destino="VES"))
+    assert valores[4] == "VES"
+
+
+# ── 3: helpers puros ────────────────────────────────────────────────────
+
+def test_almacen_alerta_origen_en_transferencia():
+    assert _almacen_alerta(_alerta(almacen_origen="121", almacen_destino="VES")) == "121"
+    assert _almacen_alerta(_alerta(almacen_origen="40", almacen_destino="VES")) == "40"
+
+
+def test_almacen_alerta_destino_en_ingreso():
+    assert _almacen_alerta(_alerta(alert_type="INGRESO_APT", almacen_origen="", almacen_destino="40")) == "40"
+    assert _almacen_alerta(_alerta(alert_type="INGRESO_VES_EXTERNO", almacen_origen="", almacen_destino="VES")) == "VES"
+
+
+def test_almacen_alerta_sin_almacen_guion():
+    assert _almacen_alerta(_alerta(almacen_origen="", almacen_destino="")) == "—"
+
+
+def test_disponible_alerta_origen_en_transferencia():
+    # En transferencias es el disponible del ORIGEN (stock_actual del origen).
+    assert _disponible_alerta(_alerta(almacen_origen="40", almacen_destino="VES", stock_actual=300)) == 300
+    # 121 tiene "disponible" válido -> devuelve stock_actual (100 del fixture).
+    assert _disponible_alerta(_alerta(almacen_origen="121", almacen_destino="VES")) == 100
+    # 129 tiene disponible válido.
+    assert _disponible_alerta(_alerta(almacen_origen="129", almacen_destino="VES", stock_actual=80)) == 80
+
+
+def test_disponible_alerta_sin_almacen_guion_none():
+    assert _disponible_alerta(_alerta(almacen_origen="", almacen_destino="")) is None
+    # Almacén desconocido: disponible no válido -> None.
+    assert _disponible_alerta(_alerta(almacen_origen="999", almacen_destino="VES")) is None
+
+
+def test_predespacho_alerta_ves_y_40():
+    assert _predespacho_alerta(_alerta(almacen_origen="VES", predespacho_valor=40)) == 40
+    assert _predespacho_alerta(_alerta(almacen_origen="40", predespacho_valor=7)) == 7
+
+
+def test_predespacho_alerta_no_aplicable_none():
     assert _predespacho_alerta(_alerta(alert_type="INGRESO_APT")) is None
     assert _predespacho_alerta(_alerta(alert_type="INGRESO_VES_EXTERNO")) is None
     assert _predespacho_alerta(_alerta(almacen_origen="121")) is None
-    a = _alerta(almacen_origen="40", predespacho_valor=7)
-    assert _predespacho_alerta(a) == 7
-    a = _alerta(almacen_origen="40")
-    a.pop("predespacho_valor", None)
-    assert _predespacho_alerta(a) is None
+    assert _predespacho_alerta(_alerta(almacen_origen="129")) is None
 
 
-# ── 3: anclas e índices derivados ───────────────────────────────────────
+def test_celda_disp_pred_colores_y_separador():
+    disp_txt, disp_color, pred_txt, pred_color = _celda_disp_pred(
+        _alerta(almacen_origen="VES", predespacho_valor=40, stock_actual=100)
+    )
+    assert disp_txt == "100"
+    assert disp_color == "#00cc66"
+    assert pred_txt == "40"
+    assert pred_color == "#ffaa00"
 
-def test_anclas_alertas_q039():
-    anclas = [_ancla_columna_alerta(i) for i in range(11)]
-    assert anclas == ["w", "w", "w", "w", "w", "e", "e", "e", "e", "center", "e"]
-    assert _indice_columna_alerta("Estado") == _COL_ESTADO == 9
+
+def test_celda_disp_pred_guion_cuando_no_aplica():
+    disp_txt, disp_color, pred_txt, pred_color = _celda_disp_pred(
+        _alerta(alert_type="INGRESO_APT", almacen_origen="", almacen_destino="40")
+    )
+    # INGRESO_APT: disponible del destino 40 (válido) -> 250 del fixture por defecto.
+    assert disp_txt == "100"
+    # predespacho no aplica en ingresos -> "—".
+    assert pred_txt == "—"
+    assert pred_color == "#888888"
+
+
+def test_texto_variacion_alerta_cero_muestra_guion():
+    assert _texto_variacion_alerta(_alerta(delta_stock_origen=0, delta_stock_destino=0)) == "—"
+    assert _texto_variacion_alerta(_alerta(delta_stock_origen=12.0, delta_stock_destino=5)) == "12 / 5"
+    assert _texto_variacion_alerta(_alerta(delta_stock_origen=None, delta_stock_destino=350)) == "— / 350"
+    assert _texto_variacion_alerta(_alerta(delta_stock_origen=0, delta_stock_destino=350)) == "0 / 350"
+
+
+def test_texto_umbral_alerta_cero_muestra_guion():
+    assert _texto_umbral_alerta(_alerta(umbral_usado=0)) == "—"
+    assert _texto_umbral_alerta(_alerta(umbral_usado=None)) == "—"
+    assert _texto_umbral_alerta(_alerta(umbral_usado=30.0)) == "30"
+
+
+def test_texto_boton_leida():
+    assert _texto_boton_leida(1) == "✓"
+    assert _texto_boton_leida(0) == "Leída"
+    assert _texto_boton_leida(True) == "✓"
+    assert _texto_boton_leida(False) == "Leída"
+
+
+# ── 4: anclas e índices derivados ───────────────────────────────────────
+
+def test_anclas_alertas_q041():
+    anclas = [mw._ancla_columna_alerta(i) for i in range(9)]
+    # Hora w, Tipo w, SKU w, Descripción w, Almacén w, Variación e, Disp/Pred e, Umbral e, acción e.
+    assert anclas == ["w", "w", "w", "w", "w", "e", "e", "e", "e"]
     assert _indice_columna_alerta("Descripción") == _COL_DESCRIPCION == 3
-    assert _COL_ACCION == 10
-
-
-# ── 4: valor_alerta (orden) ─────────────────────────────────────────────
-
-def test_valor_alerta_q039_ordenables_y_nulos():
-    view = object.__new__(mw.MainWindow)
-    a = _alerta()
-    assert view._valor_alerta(0)(a) == "2026-10-24T14:30:00"
-    assert view._valor_alerta(1)(a) == "TRANSFERENCIA_INSPECCION_VES"
-    assert view._valor_alerta(2)(a) == "ABC123"
-    assert view._valor_alerta(3)(a) == "x" * 40
-    assert view._valor_alerta(4)(a) == "VES → VES"
-    assert view._valor_alerta(5)(a) == 12.0
-    assert view._valor_alerta(6)(_alerta(alert_type="INGRESO_APT")) is None
-    assert view._valor_alerta(6)(a) == 40
-    assert view._valor_alerta(7)(a) == 100
-    assert view._valor_alerta(8)(a) == 30.0
-    assert view._valor_alerta(9)({**a, "leida": 1}) == 1
-    assert view._valor_alerta(9)({**a, "leida": 0}) == 0
-    assert view._valor_alerta(99)(a) == ""
+    assert _indice_columna_alerta("Disp. / Pred.") == _COL_DISP_PRED == 6
+    assert _COL_ACCION == 8
 
 
 # ── 5: refrescar con filtro y límite ────────────────────────────────────
 
-def test_refrescar_alertas_q039_filtra_limita_y_reordena(monkeypatch):
+def test_refrescar_alertas_q041_filtra_limita_y_reordena(monkeypatch):
     view, _ = _instanciar_mw(monkeypatch)
     view._solo_no_leidas = True
     view._orden_col = 0
@@ -287,11 +353,10 @@ def test_refrescar_alertas_q039_filtra_limita_y_reordena(monkeypatch):
 
 # ── 6: marcar leída con filtro remueve fila ─────────────────────────────
 
-def test_marcar_leida_q039_con_filtro_remueve_fila(monkeypatch):
+def test_marcar_leida_q041_con_filtro_remueve_fila(monkeypatch):
     view, _ = _instanciar_mw(monkeypatch)
     view._solo_no_leidas = True
     view._alertas = [{"id": 1, "leida": 0}]
-    # DB realista: con filtro activo y alerta marcada, no devuelve nada.
     view.db.obtener_alertas = lambda **kw: [] if kw.get("solo_no_leidas") else [{"id": 1, "leida": 0}]
     refrescado = []
     view._refrescar_alertas = lambda: refrescado.append("refrescar")
@@ -304,12 +369,10 @@ def test_marcar_leida_q039_con_filtro_remueve_fila(monkeypatch):
 
 # ── 7: marcar todas con filtro -> tabla vacía y badge global ────────────
 
-def test_marcar_todas_q039_con_filtro_muestra_vacio_y_badge_global(monkeypatch):
+def test_marcar_todas_q041_con_filtro_muestra_vacio_y_badge_global(monkeypatch):
     view, _ = _instanciar_mw(monkeypatch)
     view._solo_no_leidas = True
     view._alertas = []
-    # DB devuelve vacío con filtro activo (tabla muestra "Sin alertas.") pero
-    # el badge sigue contando globalmente.
     view.db.obtener_alertas = lambda **kw: [] if kw.get("solo_no_leidas") else [{"id": 1, "leida": 0}]
     view.db.contar_alertas_no_leidas = lambda: 3
     refrescado = []
@@ -323,56 +386,45 @@ def test_marcar_todas_q039_con_filtro_muestra_vacio_y_badge_global(monkeypatch):
 
     view._marcar_todas()
     assert refrescado == ["refrescar"]
-    # Tabla vacía con filtro activo
     view._refrescar_alertas()
     assert pintado and pintado[-1] == []
-    # Badge global (no el subconjunto filtrado)
     assert view.db.contar_alertas_no_leidas() == 3
 
 
-# ── 8: pintar alertas: estado y botón deshabilitado ─────────────────────
+# ── 8: pintar alertas: fila no leída acento/bold y botón distinto ───────
 
-def test_pintar_alertas_q039_estado_y_boton_deshabilitado(monkeypatch):
+def test_pintar_alertas_q041_fila_no_leida_y_boton(monkeypatch):
+    # No leída: fg_color acento, font bold, botón "Leída" habilitado con command.
     view, fake_ctk = _instanciar_mw(monkeypatch)
-
-    # leída -> botón deshabilitado, sin command
-    view._pintar_alertas([_alerta(leida=1)])
+    view._pintar_alertas([_alerta(leida=0)])
+    filas = [w for w in fake_ctk.widgets if w.kwargs.get("fg_color") == "#243447"]
+    assert filas, "no se creó fila con fondo de acento (no leída)"
     btns = [w for w in fake_ctk.widgets if w.kwargs.get("text") == "Leída"]
-    assert btns, "no se creo el boton Leída"
+    assert btns, "no se creó el botón Leída"
+    btn = btns[-1]
+    assert btn.kwargs.get("command") is not None
+    assert btn.configure_calls[-1].get("state") == "normal"
+
+    # Leída: fg_color neutro, font normal, botón "✓", deshabilitado, sin command.
+    view2, fake_ctk2 = _instanciar_mw(monkeypatch)
+    view2._pintar_alertas([_alerta(leida=1)])
+    filas = [w for w in fake_ctk2.widgets if w.kwargs.get("fg_color") == "#2b2b2b"]
+    assert filas, "no se creó fila con fondo neutro (leída)"
+    btns = [w for w in fake_ctk2.widgets if w.kwargs.get("text") == "✓"]
+    assert btns, "no se creó el botón ✓"
     btn = btns[-1]
     assert btn.configure_calls[-1].get("state") == "disabled"
     assert btn.configure_calls[-1].get("command") is None
-    # celda Estado con estilo de leída (gris, sin negrita) -> tiene text_color
-    estado_lbls = [
-        w for w in fake_ctk.widgets
-        if w.kwargs.get("text") == "Leída" and w.kwargs.get("text_color") is not None
-    ]
-    assert estado_lbls
-    assert estado_lbls[-1].kwargs.get("text_color") == "#888888"
-    assert estado_lbls[-1].kwargs.get("font") == ("Segoe UI", 11)
-
-    # no leída -> command presente, azul negrita
-    view._pintar_alertas([_alerta(leida=0)])
-    btns = [w for w in fake_ctk.widgets if w.kwargs.get("text") == "Leída"]
-    btn = btns[-1]
-    assert btn.kwargs.get("command") is not None
-    estado_lbls = [
-        w for w in fake_ctk.widgets
-        if w.kwargs.get("text") == "No leída" and w.kwargs.get("text_color") is not None
-    ]
-    assert estado_lbls
-    assert estado_lbls[-1].kwargs.get("text_color") == "#66b3ff"
-    assert estado_lbls[-1].kwargs.get("font") == ("Segoe UI", 11, "bold")
 
 
 # ── 9: construir ui: checkbox y layout derivado ─────────────────────────
 
-def test_construir_ui_q039_checkbox_y_layout_derivado(monkeypatch):
+def test_construir_ui_q041_checkbox_y_layout_derivado(monkeypatch):
     view, fake_ctk = _instanciar_mw(monkeypatch)
     view._construir_ui()
     # checkbox "Solo no leídas" en header, row=1, column=1
     checks = [w for w in fake_ctk.widgets if w.kwargs.get("text") == "Solo no leídas"]
-    assert checks, "no se creo el checkbox Solo no leídas"
+    assert checks, "no se creó el checkbox Solo no leídas"
     chk = checks[-1]
     row = chk.grid_calls[-1][1].get("row")
     col = chk.grid_calls[-1][1].get("column")
@@ -386,12 +438,11 @@ def test_construir_ui_q039_checkbox_y_layout_derivado(monkeypatch):
         if w.kwargs.get("text") in etiquetas
     }
     assert col_textos == etiquetas
-    # descripcion con weight=1 (columna expansible)
+    # descripcion con weight=1 (columna expansible) en tabla_container y filas
     assert any(
         tag == "columnconfigure"
         and args == (_COL_DESCRIPCION,)
         and kwargs.get("weight") == 1
         for tag, args, kwargs in [g for g in view.tabla_container.grid_calls if len(g) == 3]
     )
-    # columnspan de filas/vacio = len(COLUMNAS_ALERTAS) (verificado en _pintar_alertas)
-    assert len(COLUMNAS_ALERTAS) == 11
+    assert len(COLUMNAS_ALERTAS) == 9

@@ -118,13 +118,11 @@ def test_valores_fila_alerta_literales_canonicos():
         "24/10 14:30",
         "TRANSF. INSPEC→VES",
         "ABC123",
-        mw._recortar("x" * 40, 20),
-        "VES → VES",
+        mw._recortar("x" * 40, 22),
+        "VES",
         "12 / 5",
-        "40",
-        "100",
+        "100 / 40",
         "30",
-        "No leída",
     ]
 
 
@@ -138,38 +136,37 @@ def test_valores_fila_alerta_none_muestra_guion():
             stock_actual=None,
         )
     )
-    assert valores[5] == "— / —"
-    assert valores[6] == "—"
+    # disponible None (stock_actual None), predespacho None (predespacho_valor=None, VES válido).
+    assert valores[5] == "—"
+    assert valores[6] == "— / —"
     assert valores[7] == "—"
-    assert valores[8] == "—"
 
 
 def test_valores_fila_alerta_predespacho_no_aplicable_guion():
-    # INGRESO_APT no tiene predespacho aplicable -> "—"
-    valores = mw._valores_fila_alerta(_alerta(alert_type="INGRESO_APT"))
-    assert valores[6] == "—"
-    # origen 121 no tiene campo predespacho válido -> "—"
-    valores = mw._valores_fila_alerta(_alerta(almacen_origen="121"))
-    assert valores[6] == "—"
+    # INGRESO_APT no tiene predespacho aplicable -> pred "—".
+    valores = mw._valores_fila_alerta(_alerta(alert_type="INGRESO_APT", almacen_origen="", almacen_destino="40"))
+    # disponible del destino 40 (100 del fixture), pred "—".
+    assert valores[6] == "100 / —"
+    # origen 121: disponible válido (100 del fixture), pred no válido -> "—".
+    valores = mw._valores_fila_alerta(_alerta(almacen_origen="121", almacen_destino="VES"))
+    assert valores[6] == "100 / —"
 
 
 def test_ancla_columna_alerta_solo_numericas_a_la_derecha():
-    anclas = [mw._ancla_columna_alerta(i) for i in range(11)]
-    assert anclas == ["w", "w", "w", "w", "w", "e", "e", "e", "e", "center", "e"]
+    anclas = [mw._ancla_columna_alerta(i) for i in range(9)]
+    assert anclas == ["w", "w", "w", "w", "w", "e", "e", "e", "e"]
 
 
-def test_columnas_alertas_sin_cambios_de_contrato():
+def test_columnas_alertas_contrato_q041():
     assert mw.COLUMNAS_ALERTAS == [
         ("Hora", 64),
         ("Tipo", 104),
         ("SKU", 44),
-        ("Descripción", 130),
-        ("Origen → Destino", 76),
+        ("Descripción", 204),
+        ("Almacén", 64),
         ("Variación O/D", 92),
-        ("Predesp.", 70),
-        ("Stock act.", 70),
-        ("Umbral", 44),
-        ("Estado", 52),
+        ("Disp. / Pred.", 112),
+        ("Umbral", 54),
         ("", 46),
     ]
 

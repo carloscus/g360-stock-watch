@@ -250,18 +250,22 @@ def test_main_window_valor_alerta():
     # SKU asc -> A antes que B
     ordenada = ordenar_filas(view._alertas, view._valor_alerta(2), inverso=False)
     assert [a["sku"] for a in ordenada] == ["A", "B"]
-    # Predespacho desc -> B (5) antes que A (3)
+    # Almacen asc: A en "40" antes que B en "VES" ("40" < "VES").
+    alertas[0]["almacen_origen"] = "VES"
+    alertas[1]["almacen_origen"] = "40"
+    ordenada = ordenar_filas(view._alertas, view._valor_alerta(4), inverso=False)
+    assert [a["sku"] for a in ordenada] == ["A", "B"]
+    # Variación O/D asc por delta_stock_origen -> A (2) antes que B (10)
+    ordenada = ordenar_filas(view._alertas, view._valor_alerta(5), inverso=False)
+    assert [a["sku"] for a in ordenada] == ["A", "B"]
+    # Disp. / Pred. desc por disponible -> B (200) antes que A (100)
     ordenada = ordenar_filas(view._alertas, view._valor_alerta(6), inverso=True)
     assert [a["sku"] for a in ordenada] == ["B", "A"]
-    # Stock act. asc -> A (100) antes que B (200)
+    # Umbral asc -> B (3) antes que A (7)
     ordenada = ordenar_filas(view._alertas, view._valor_alerta(7), inverso=False)
-    assert [a["sku"] for a in ordenada] == ["A", "B"]
-    # Umbral desc -> A (7) antes que B (3)
-    ordenada = ordenar_filas(view._alertas, view._valor_alerta(8), inverso=True)
-    assert [a["sku"] for a in ordenada] == ["A", "B"]
-    # Estado desc -> leída (1) antes que no leída (0). alertas[0] es B.
-    alertas[0]["leida"] = 1
-    ordenada = ordenar_filas(view._alertas, view._valor_alerta(9), inverso=True)
+    assert [a["sku"] for a in ordenada] == ["B", "A"]
+    # Índice fuera de rango (8 = acción) -> "" estable: orden original [B, A].
+    ordenada = ordenar_filas(view._alertas, view._valor_alerta(8), inverso=False)
     assert [a["sku"] for a in ordenada] == ["B", "A"]
 
 

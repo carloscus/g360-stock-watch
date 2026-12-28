@@ -78,9 +78,9 @@ def test_etiqueta_tipo_none_devuelve_vacio():
 
 # ── COLUMNAS_ALERTAS ────────────────────────────────────────────────────
 
-def test_columnas_alertas_existe_y_tiene_11_entradas():
+def test_columnas_alertas_existe_y_tiene_9_entradas():
     assert hasattr(mw, "COLUMNAS_ALERTAS")
-    assert len(mw.COLUMNAS_ALERTAS) == 11
+    assert len(mw.COLUMNAS_ALERTAS) == 9
 
 
 def test_columnas_alertas_anchos_dentro_del_limite():

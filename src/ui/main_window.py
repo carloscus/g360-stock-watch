@@ -2,7 +2,8 @@
 
 Header: última actualización, estado, badge de alertas no leídas y botón
 "Marcar todas leídas".
-Tabla de alertas con filas: timestamp, tipo, SKU, descripción, deltas, botón "Leída".
+Tabla de alertas con filas: timestamp, tipo, SKU, descripción, almacén,
+variación O/D, disponible / predespacho, umbral y botón "Leída".
 
 La ventana se inicia oculta (withdraw) cuando se usa el modo bandeja: el tray
 controla la visibilidad con deiconify/withdraw. Cerrar con la X hace withdraw
@@ -31,8 +32,8 @@ from src.ui.orden_tabla import (
     siguiente_orden,
     texto_encabezado,
     texto_sin_datos,
-    texto_ultima_actualizacion,
     texto_vacio_alertas,
+    texto_ultima_actualizacion,
 )
 
 
@@ -57,24 +58,21 @@ def _recortar(texto: str, max_chars: int) -> str:
 # Columnas de la tabla de alertas: (etiqueta, ancho en px). Se comparte entre
 # _construir_ui (encabezados) y _refrescar_alertas (filas) para que los anchos
 # coincidan y no dependan de una variable local de un solo método.
-# La suma de anchos es 792; con PADX_FILA_ALERTA=2 sobre 11 columnas da 836 <= 848.
+# 9 columnas; suma de anchos = 784, con PADX_FILA_ALERTA=2 sobre 9 columnas da
+# 784 + 36 = 820 <= 839 (ANCHO_UTIL_ALERTAS).
 COLUMNAS_ALERTAS = [
     ("Hora", 64),
     ("Tipo", 104),
     ("SKU", 44),
-    ("Descripción", 130),
-    ("Origen → Destino", 76),
-    # Encabezado genérico: filas históricas guardan stock y las nuevas disponible.
+    ("Descripción", 204),
+    ("Almacén", 64),
     ("Variación O/D", 92),
-    ("Predesp.", 70),
-    ("Stock act.", 70),
-    ("Umbral", 44),
-    ("Estado", 52),
+    ("Disp. / Pred.", 112),
+    ("Umbral", 54),
     ("", 46),  # botón Leída
 ]
 
-# Ancho útil del contenedor de tabla: 900 - 2*16 (padx contenedor) - ~20 (scrollbar).
-ANCHO_UTIL_ALERTAS = 848
+ANCHO_UTIL_ALERTAS = 839
 PADX_FILA_ALERTA = 2
 
 
@@ -88,75 +86,131 @@ def _indice_columna_alerta(etiqueta: str) -> int:
 
 # Índices derivados de COLUMNAS_ALERTAS (no hardcodeados).
 _COL_ACCION = len(COLUMNAS_ALERTAS) - 1  # botón "Leída"
-_COL_DESCRIPCION = _indice_columna_alerta("Descripción")
-_COL_ESTADO = _indice_columna_alerta("Estado")
+_COL_DESCRIPCION = _indice_columna_alerta("Descripción")  # 3
+_COL_DISP_PRED = _indice_columna_alerta("Disp. / Pred.")  # 6
 
 
-def _valores_fila_alerta(a: dict) -> list[str]:
-    """Celdas de una fila de alerta (10 celdas, índices 0..9): fecha canónica,
-    etiqueta, SKU, descripción, ruta, variación O/D, Predespacho, Stock act.,
-    Umbral y Estado. Cantidades sin ".0" y None -> "—"."""
-    return [
-        formatear_fecha(a.get("timestamp", "")),
-        etiqueta_tipo(a.get("alert_type", "")),
-        a.get("sku", ""),
-        _recortar(a.get("descripcion", ""), 20),
-        f"{a.get('almacen_origen', '')} → {a.get('almacen_destino', '')}",
-        f"{formatear_cantidad(a.get('delta_stock_origen', 0))} / "
-        f"{formatear_cantidad(a.get('delta_stock_destino', 0))}",
-        _predespacho_texto(a),
-        formatear_cantidad(a.get("stock_actual")),
-        formatear_cantidad(a.get("umbral_usado", 0)),
-        _estado_alerta(a.get("leida")),
-    ]
+def _ancla_columna_alerta(col_idx: int) -> str:
+    """Ancla de texto por columna.
+
+    "e" en Variación O/D, Disp. / Pred., Umbral y acción; "w" en el resto.
+    """
+    texto = COLUMNAS_ALERTAS[col_idx][0]
+    if texto in ("Variación O/D", "Disp. / Pred.", "Umbral") or col_idx == _COL_ACCION:
+        return "e"
+    return "w"
 
 
-def _predespacho_alerta(a: dict) -> int | None:
-    """Valor de Predespacho de la alerta, o None si no aplica a su origen.
+def _almacen_alerta(a: dict) -> str:
+    """Almacén propio de la alerta.
 
-    Nunca se inventa un cero: INGRESO_APT / INGRESO_VES_EXTERNO no tienen
-    predespacho, ni almacenes sin campo "predespacho" válido.
+    En transferencias es el ORIGEN; en ingresos el DESTINO. Si no hay ninguno,
+    devuelve "—".
+    """
+    alert_type = a.get("alert_type")
+    if alert_type in ("INGRESO_APT", "INGRESO_VES_EXTERNO"):
+        return a.get("almacen_destino") or "—"
+    return a.get("almacen_origen") or a.get("almacen_destino") or "—"
+
+
+def _disponible_alerta(a: dict):
+    """Disponible de la alerta.
+
+    Docstring: en transferencias es el disponible del ORIGEN.
+    Devuelve stock_actual si el almacén tiene campo "disponible" válido y hay
+    almacén, si no None.
+    """
+    alm = _almacen_alerta(a)
+    if alm == "—":
+        return None
+    if not campo_valido(alm, "disponible"):
+        return None
+    return a.get("stock_actual")
+
+
+def _predespacho_alerta(a: dict):
+    """Valor de predespacho de la alerta, o None si no aplica.
+
+    None si alert_type en ("INGRESO_APT", "INGRESO_VES_EXTERNO"), o si no hay
+    almacén, o si el almacén no tiene campo "predespacho" válido. Si no,
+    devuelve a.get("predespacho_valor").
     """
     alert_type = a.get("alert_type")
     if alert_type in ("INGRESO_APT", "INGRESO_VES_EXTERNO"):
         return None
-    if not campo_valido(a.get("almacen_origen", ""), "predespacho"):
+    alm = _almacen_alerta(a)
+    if alm == "—":
+        return None
+    if not campo_valido(alm, "predespacho"):
         return None
     return a.get("predespacho_valor")
 
 
-def _predespacho_texto(a: dict) -> str:
-    """Texto de celda para Predespacho: "—" si no aplica, cantidad formateada si no."""
-    valor = _predespacho_alerta(a)
-    if valor is None:
+def _texto_variacion_alerta(a: dict) -> str:
+    """Texto de variación O/D.
+
+    "—" si ambos deltas son 0 o ausentes, si no
+    f"{formatear_cantidad(o)} / {formatear_cantidad(d)}".
+    """
+    o = a.get("delta_stock_origen", 0)
+    d = a.get("delta_stock_destino", 0)
+    if not o and not d:
         return "—"
-    return formatear_cantidad(valor)
+    return f"{formatear_cantidad(o)} / {formatear_cantidad(d)}"
 
 
-def _estado_alerta(leida) -> str:
-    """Estado legible de una alerta: "Leída" o "No leída" (acepta int 0/1)."""
-    return "Leída" if leida else "No leída"
+def _texto_umbral_alerta(a: dict) -> str:
+    """Texto de umbral usado.
+
+    "—" si no hay umbral_usado, si no formatear_cantidad.
+    """
+    if not a.get("umbral_usado"):
+        return "—"
+    return formatear_cantidad(a.get("umbral_usado"))
 
 
-def _estilo_estado_alerta(leida) -> tuple[str, tuple]:
-    """(color, fuente) para la celda Estado: negrita azul si no leída, gris si leída."""
-    if leida:
-        return ("#888888", ("Segoe UI", 11))
-    return ("#66b3ff", ("Segoe UI", 11, "bold"))
+def _texto_boton_leida(leida) -> str:
+    """Texto del botón de acción: "✓" si está leída, si no "Leída"."""
+    return "✓" if leida else "Leída"
 
 
-_NUMERICAS_ALERTA = ("Variación O/D", "Predesp.", "Stock act.", "Umbral")
+def _celda_disp_pred(a: dict) -> tuple[str, str, str, str]:
+    """(disp_txt, disp_color, pred_txt, pred_color) para la celda Disp. / Pred.
+
+    Colores: #00cc66 (disponible), #ffaa00 (predespacho), #888888 ("—").
+    """
+    disp = _disponible_alerta(a)
+    pred = _predespacho_alerta(a)
+
+    if disp is None:
+        disp_txt, disp_color = "—", "#888888"
+    else:
+        disp_txt, disp_color = formatear_cantidad(disp), "#00cc66"
+
+    if pred is None:
+        pred_txt, pred_color = "—", "#888888"
+    else:
+        pred_txt, pred_color = formatear_cantidad(pred), "#ffaa00"
+
+    return disp_txt, disp_color, pred_txt, pred_color
 
 
-def _ancla_columna_alerta(col_idx: int) -> str:
-    """Ancla de texto por columna: derecha en numéricas y botón, centro en Estado,
-    izquierda en el resto."""
-    texto = COLUMNAS_ALERTAS[col_idx][0]
-    if texto in _NUMERICAS_ALERTA or col_idx == _COL_ACCION:
-        return "e"
-    if texto == "Estado":
-        return "center"
-    return "w"
+def _valores_fila_alerta(a: dict) -> list[str]:
+    """Celdas de una fila de alerta (EXACTAMENTE 8 celdas, índices 0..7):
+
+    [fecha, etiqueta_tipo, sku, descripcion recortada a 22, almacén,
+     variación O/D, "disp_txt / pred_txt", umbral].
+    """
+    return [
+        formatear_fecha(a.get("timestamp", "")),
+        etiqueta_tipo(a.get("alert_type", "")),
+        a.get("sku", ""),
+        _recortar(a.get("descripcion", ""), 22),
+        _almacen_alerta(a),
+        _texto_variacion_alerta(a),
+        f"{_celda_disp_pred(a)[0]} / {_celda_disp_pred(a)[2]}",
+        _texto_umbral_alerta(a),
+    ]
 
 
 class MainWindow(ctk.CTk):
@@ -209,27 +263,29 @@ class MainWindow(ctk.CTk):
         self.config(menu=self.menu)
 
         # Header (row 0)
-        self.header = ctk.CTkFrame(self, height=70, corner_radius=0)
+        self.header = ctk.CTkFrame(self, height=84, corner_radius=0)
         self.header.grid(row=0, column=0, sticky="ew")
         self.header.grid_propagate(False)
+        self.header.grid_rowconfigure(0, minsize=36, weight=1)
+        self.header.grid_rowconfigure(1, minsize=36, weight=1)
         self.header.grid_columnconfigure(1, weight=1)
 
         self.lbl_estado = ctk.CTkLabel(
             self.header, text="● Iniciando", text_color="#ff8800",
             font=("Segoe UI", 13, "bold"),
         )
-        self.lbl_estado.grid(row=0, column=0, padx=16, pady=(16, 2), sticky="w")
+        self.lbl_estado.grid(row=0, column=0, padx=16, pady=(8, 0), sticky="w")
 
         self.btn_todas = ctk.CTkButton(
             self.header, text="Marcar todas leídas", width=150,
             command=self._marcar_todas,
         )
-        self.btn_todas.grid(row=0, column=3, rowspan=2, padx=16, pady=16, sticky="e")
+        self.btn_todas.grid(row=0, column=3, rowspan=2, padx=16, pady=12, sticky="e")
 
         self.lbl_ultima = ctk.CTkLabel(
             self.header, text="Última actualización: —", font=("Segoe UI", 12)
         )
-        self.lbl_ultima.grid(row=1, column=0, padx=16, pady=(0, 16), sticky="w")
+        self.lbl_ultima.grid(row=1, column=0, padx=16, pady=(0, 8), sticky="w")
 
         self.chk_solo_no_leidas = ctk.CTkCheckBox(
             self.header,
@@ -237,7 +293,7 @@ class MainWindow(ctk.CTk):
             variable=ctk.BooleanVar(value=False),
             command=self._on_filtro_no_leidas,
         )
-        self.chk_solo_no_leidas.grid(row=1, column=1, padx=16, sticky="w")
+        self.chk_solo_no_leidas.grid(row=1, column=1, padx=16, pady=(0, 4), sticky="w")
         self._var_solo_no_leidas = self.chk_solo_no_leidas.cget("variable")
 
         self.badge = ctk.CTkLabel(
@@ -249,7 +305,7 @@ class MainWindow(ctk.CTk):
             text_color="#ffffff",
             font=("Segoe UI", 12, "bold"),
         )
-        self.badge.grid(row=0, column=2, rowspan=2, padx=16, pady=16, sticky="e")
+        self.badge.grid(row=0, column=2, rowspan=2, padx=16, pady=12, sticky="e")
 
         # Título (row 1)
         self.lbl_titulo = ctk.CTkLabel(
@@ -271,13 +327,13 @@ class MainWindow(ctk.CTk):
                 self.tabla_container,
                 text=texto,
                 font=("Segoe UI", 12, "bold"),
-                anchor="w",
+                anchor=_ancla_columna_alerta(i),
                 width=ancho,
                 cursor="hand2" if ordenable else "arrow",
             )
             if ordenable:
                 lbl.bind("<Button-1>", lambda e, c=i: self._ordenar_por_alerta(c))
-            lbl.grid(row=0, column=i, padx=PADX_FILA_ALERTA, pady=(4, 2), sticky="w")
+            lbl.grid(row=0, column=i, padx=PADX_FILA_ALERTA, pady=(6, 4), sticky="w")
             self._header_labels.append(lbl)
 
         self.filas_frame = self.tabla_container  # se agregan filas debajo del header
@@ -332,18 +388,16 @@ class MainWindow(ctk.CTk):
     def _valor_alerta(self, col_idx: int):
         """Devuelve una función que extrae el valor ordenable de una alerta.
 
-        Criterios por columna (indices 0..9 de COLUMNAS_ALERTAS):
+        Criterios por columna (indices 0..7 de COLUMNAS_ALERTAS, el 8 es acción):
           - 0 Hora: timestamp ISO (ordenable como datetime)
           - 1 Tipo: alert_type (texto)
           - 2 SKU: sku (texto)
           - 3 Descripcion: descripcion (texto)
-          - 4 Origen -> Destino: almacen_origen + almacen_destino (texto)
-          - 5 Delta O/D: delta_stock_origen (se muestra "origen / destino" pero
-            se ordena por el delta de origen)
-          - 6 Predesp.: predespacho_valor (None si no aplica)
-          - 7 Stock act.: stock_actual
-          - 8 Umbral: umbral_usado
-          - 9 Estado: 1 si leída, 0 si no leída
+          - 4 Almacén: _almacen_alerta(a) (texto)
+          - 5 Variación O/D: delta_stock_origen (se ordena por delta de origen)
+          - 6 Disp. / Pred.: _disponible_alerta(a) (ordena solo por disponible)
+          - 7 Umbral: umbral_usado
+          - default: ""
         """
         if col_idx == 0:  # Hora
             return lambda a: a.get("timestamp", "")
@@ -353,25 +407,21 @@ class MainWindow(ctk.CTk):
             return lambda a: a.get("sku", "")
         if col_idx == 3:  # Descripcion
             return lambda a: a.get("descripcion", "")
-        if col_idx == 4:  # Origen -> Destino
-            return lambda a: f"{a.get('almacen_origen', '')} → {a.get('almacen_destino', '')}"
-        if col_idx == 5:  # Delta O/D -> delta_stock_origen
+        if col_idx == 4:  # Almacen
+            return lambda a: _almacen_alerta(a)
+        if col_idx == 5:  # Variacion O/D -> delta_stock_origen
             return lambda a: a.get("delta_stock_origen", 0)
-        if col_idx == 6:  # Predesp.
-            return lambda a: _predespacho_alerta(a)
-        if col_idx == 7:  # Stock act.
-            return lambda a: a.get("stock_actual")
-        if col_idx == 8:  # Umbral
+        if col_idx == 6:  # Disp. / Pred. -> disponible (ordena solo por disponible)
+            return lambda a: _disponible_alerta(a)
+        if col_idx == 7:  # Umbral
             return lambda a: a.get("umbral_usado", 0)
-        if col_idx == 9:  # Estado
-            return lambda a: 1 if a.get("leida") else 0
         return lambda a: ""
 
     def _pintar_alertas(self, alertas: list[dict]) -> None:
         """Pinta las filas de alertas (salvo encabezado en fila 0).
 
         Limpia primero los widgets con row > 0. `alertas` ya debe venir
-        ordenada segun el estado de orden activo.
+        ordenada según el estado de orden activo.
         """
         # Limpiar filas existentes (salvo encabezado en fila 0)
         for widget in self.filas_frame.winfo_children():
@@ -393,43 +443,99 @@ class MainWindow(ctk.CTk):
             )
             return
 
+        # Fuente de la fila: normal si leída, bold si no leída.
         for idx, a in enumerate(alertas, start=1):
-            fila = ctk.CTkFrame(self.filas_frame, corner_radius=6, fg_color="#2b2b2b")
+            leida = bool(a.get("leida"))
+            fila_font = ("Segoe UI", 11, "bold") if not leida else ("Segoe UI", 11)
+            fila_fg = "#243447" if not leida else "#2b2b2b"
+
+            fila = ctk.CTkFrame(
+                self.filas_frame, corner_radius=6, fg_color=fila_fg,
+            )
             fila.grid(
                 row=idx, column=0, columnspan=len(COLUMNAS_ALERTAS),
-                padx=PADX_FILA_ALERTA, pady=2, sticky="ew",
+                padx=PADX_FILA_ALERTA, pady=4, sticky="ew",
             )
             fila.grid_columnconfigure(_COL_DESCRIPCION, weight=1)
 
+            # Celdas 0..5, 7 (salvo la compuesta 6 y la acción 8).
             valores = _valores_fila_alerta(a)
-            for col, val in enumerate(valores):
-                text_color = None
-                font = ("Segoe UI", 11)
-                if col == _COL_ESTADO:
-                    text_color, font = _estilo_estado_alerta(a.get("leida"))
+            for col in range(len(COLUMNAS_ALERTAS)):
+                if col == _COL_ACCION:
+                    continue
+                if col == _COL_DISP_PRED:
+                    continue
+                val = valores[col]
                 lbl = ctk.CTkLabel(
                     fila,
                     text=val,
                     anchor=_ancla_columna_alerta(col),
-                    font=font,
+                    font=fila_font,
                     width=COLUMNAS_ALERTAS[col][1],
-                    text_color=text_color,
                 )
-                lbl.grid(row=0, column=col, padx=PADX_FILA_ALERTA, pady=4, sticky="w")
+                lbl.grid(
+                    row=0, column=col,
+                    padx=PADX_FILA_ALERTA, pady=4,
+                    sticky=_ancla_columna_alerta(col),
+                )
 
+            # Celda compuesta Disp. / Pred. (columna 6): frame 112x24 con 3 labels.
+            disp_txt, disp_color, pred_txt, pred_color = _celda_disp_pred(a)
+            frame_disp = ctk.CTkFrame(
+                fila, width=112, height=24, fg_color="transparent",
+            )
+            frame_disp.grid_propagate(False)
+            frame_disp.grid(
+                row=0, column=_COL_DISP_PRED,
+                padx=PADX_FILA_ALERTA, pady=4, sticky="w",
+            )
+
+            lbl_disp = ctk.CTkLabel(
+                frame_disp,
+                text=disp_txt,
+                width=50, anchor="e",
+                font=fila_font,
+                text_color=disp_color,
+            )
+            lbl_disp.grid(row=0, column=0, sticky="e")
+
+            lbl_sep = ctk.CTkLabel(
+                frame_disp,
+                text="/",
+                width=12, anchor="center",
+                font=fila_font,
+                text_color="#888888",
+            )
+            lbl_sep.grid(row=0, column=1, sticky="ew")
+
+            lbl_pred = ctk.CTkLabel(
+                frame_disp,
+                text=pred_txt,
+                width=50, anchor="w",
+                font=fila_font,
+                text_color=pred_color,
+            )
+            lbl_pred.grid(row=0, column=2, sticky="w")
+
+            # Botón de acción (columna _COL_ACCION = 8).
+            btn_texto = _texto_boton_leida(leida)
             btn = ctk.CTkButton(
                 fila,
-                text="Leída",
+                text=btn_texto,
                 width=COLUMNAS_ALERTAS[_COL_ACCION][1],
                 height=24,
+                font=fila_font,
             )
-            if a.get("leida"):
+            if leida:
                 btn.configure(state="disabled", command=None)
             else:
-                btn.configure(command=lambda aid=a.get("id"): self._marcar_leida(aid))
+                btn.configure(
+                    state="normal",
+                    command=lambda aid=a.get("id"): self._marcar_leida(aid),
+                )
             btn.grid(
                 row=0, column=_COL_ACCION,
-                padx=PADX_FILA_ALERTA, pady=4, sticky="e",
+                padx=PADX_FILA_ALERTA, pady=4,
             )
 
     def _ordenar_por_alerta(self, col_idx: int) -> None:
