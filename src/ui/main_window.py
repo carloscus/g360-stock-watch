@@ -22,6 +22,7 @@ from src.models import campo_valido
 from src.scheduler import Scheduler
 from src.ui.config_dialog import ConfigDialog
 from src.ui.history_view import HistoryView
+from src.ui import tema
 from src.ui.orden_tabla import (
     ETIQUETAS_TIPO as _ETIQUETAS_TIPO,
     etiqueta_tipo as _etiqueta_tipo,
@@ -174,23 +175,25 @@ def _texto_boton_leida(leida) -> str:
     return "✓" if leida else "Leída"
 
 
-def _celda_disp_pred(a: dict) -> tuple[str, str, str, str]:
+def _celda_disp_pred(a: dict, modo: str = "dark") -> tuple[str, str, str, str]:
     """(disp_txt, disp_color, pred_txt, pred_color) para la celda Disp. / Pred.
 
-    Colores: #00cc66 (disponible), #ffaa00 (predespacho), #888888 ("—").
+    Los colores se resuelven por token (tema.py): exito (disponible),
+    ambar (predespacho), texto_tenue ("—"). El modo por defecto es "dark" para
+    conservar el render actual (IDÉNTICO en oscuro).
     """
     disp = _disponible_alerta(a)
     pred = _predespacho_alerta(a)
 
     if disp is None:
-        disp_txt, disp_color = "—", "#888888"
+        disp_txt, disp_color = "—", tema.color("texto_tenue", modo)
     else:
-        disp_txt, disp_color = formatear_cantidad(disp), "#00cc66"
+        disp_txt, disp_color = formatear_cantidad(disp), tema.color("exito", modo)
 
     if pred is None:
-        pred_txt, pred_color = "—", "#888888"
+        pred_txt, pred_color = "—", tema.color("texto_tenue", modo)
     else:
-        pred_txt, pred_color = formatear_cantidad(pred), "#ffaa00"
+        pred_txt, pred_color = formatear_cantidad(pred), tema.color("ambar", modo)
 
     return disp_txt, disp_color, pred_txt, pred_color
 
@@ -201,6 +204,7 @@ def _valores_fila_alerta(a: dict) -> list[str]:
     [fecha, etiqueta_tipo, sku, descripcion recortada a 22, almacén,
      variación O/D, "disp_txt / pred_txt", umbral].
     """
+    celda = _celda_disp_pred(a, modo=tema.modo_actual())
     return [
         formatear_fecha(a.get("timestamp", "")),
         etiqueta_tipo(a.get("alert_type", "")),
@@ -208,7 +212,7 @@ def _valores_fila_alerta(a: dict) -> list[str]:
         _recortar(a.get("descripcion", ""), 22),
         _almacen_alerta(a),
         _texto_variacion_alerta(a),
-        f"{_celda_disp_pred(a)[0]} / {_celda_disp_pred(a)[2]}",
+        f"{celda[0]} / {celda[2]}",
         _texto_umbral_alerta(a),
     ]
 
@@ -271,7 +275,7 @@ class MainWindow(ctk.CTk):
         self.header.grid_columnconfigure(1, weight=1)
 
         self.lbl_estado = ctk.CTkLabel(
-            self.header, text="● Iniciando", text_color="#ff8800",
+            self.header, text="● Iniciando", text_color=tema.color("naranja_estado"),
             font=("Segoe UI", 13, "bold"),
         )
         self.lbl_estado.grid(row=0, column=0, padx=16, pady=(8, 0), sticky="w")
@@ -301,8 +305,8 @@ class MainWindow(ctk.CTk):
             text="0 no leídas",
             width=120,
             corner_radius=16,
-            fg_color="#2b2b2b",
-            text_color="#ffffff",
+            fg_color=tema.color("fondo_neutro"),
+            text_color=tema.color("texto_primario"),
             font=("Segoe UI", 12, "bold"),
         )
         self.badge.grid(row=0, column=2, rowspan=2, padx=16, pady=12, sticky="e")
@@ -342,7 +346,7 @@ class MainWindow(ctk.CTk):
 
     def iniciar_scheduler(self) -> None:
         self.scheduler.iniciar()
-        self.lbl_estado.configure(text="● Activo", text_color="#00cc66")
+        self.lbl_estado.configure(text="● Activo", text_color=tema.color("exito"))
         self.after(30_000, self._refrescar_periodico)
 
     def _refrescar_periodico(self) -> None:
@@ -367,17 +371,17 @@ class MainWindow(ctk.CTk):
         if self.scheduler.ultimo_error:
             self.lbl_estado.configure(
                 text=f"● Error: {self.scheduler.ultimo_error[:60]}",
-                text_color="#ff4444",
+                text_color=tema.color("error"),
             )
         elif sin_datos:
             self.lbl_estado.configure(
                 text=f"● {texto_sin_datos(sin_datos)}",
-                text_color="#ff8800",
+                text_color=tema.color("naranja_estado"),
             )
         elif self.scheduler.ultimo_exito:
-            self.lbl_estado.configure(text="● Activo", text_color="#00cc66")
+            self.lbl_estado.configure(text="● Activo", text_color=tema.color("exito"))
         else:
-            self.lbl_estado.configure(text="● Iniciando", text_color="#ff8800")
+            self.lbl_estado.configure(text="● Iniciando", text_color=tema.color("naranja_estado"))
 
         ts = self.db.obtener_ultimo_timestamp()
         self.lbl_ultima.configure(text=texto_ultima_actualizacion(ts))
@@ -435,7 +439,7 @@ class MainWindow(ctk.CTk):
                 text=texto_vacio_alertas(),
                 anchor="w",
                 font=("Segoe UI", 11, "italic"),
-                text_color="#888888",
+                text_color=tema.color("texto_tenue"),
             )
             vacio.grid(
                 row=1, column=0, columnspan=len(COLUMNAS_ALERTAS),
@@ -447,7 +451,7 @@ class MainWindow(ctk.CTk):
         for idx, a in enumerate(alertas, start=1):
             leida = bool(a.get("leida"))
             fila_font = ("Segoe UI", 11, "bold") if not leida else ("Segoe UI", 11)
-            fila_fg = "#243447" if not leida else "#2b2b2b"
+            fila_fg = tema.color("fondo_no_leida") if not leida else tema.color("fondo_neutro")
 
             fila = ctk.CTkFrame(
                 self.filas_frame, corner_radius=6, fg_color=fila_fg,
@@ -480,7 +484,7 @@ class MainWindow(ctk.CTk):
                 )
 
             # Celda compuesta Disp. / Pred. (columna 6): frame 112x24 con 3 labels.
-            disp_txt, disp_color, pred_txt, pred_color = _celda_disp_pred(a)
+            disp_txt, disp_color, pred_txt, pred_color = _celda_disp_pred(a, modo=tema.modo_actual())
             frame_disp = ctk.CTkFrame(
                 fila, width=112, height=24, fg_color="transparent",
             )
@@ -504,7 +508,7 @@ class MainWindow(ctk.CTk):
                 text="/",
                 width=12, anchor="center",
                 font=fila_font,
-                text_color="#888888",
+                text_color=tema.color("texto_tenue"),
             )
             lbl_sep.grid(row=0, column=1, sticky="ew")
 

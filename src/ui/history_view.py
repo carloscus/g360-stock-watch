@@ -14,6 +14,7 @@ from src.ui.orden_tabla import (
     siguiente_orden,
     texto_encabezado,
 )
+from src.ui import tema
 
 # Sin columna Stock: no es campo válido de negocio en ningún almacén.
 COLUMNAS = (
@@ -127,7 +128,7 @@ class HistoryView(tk.Toplevel):
         hscroll.grid(row=3, column=0, sticky="ew")
         self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=hscroll.set)
 
-        self.lbl_vacio = tk.Label(self, text="", fg="#aaaaaa", bg="#2b2b2b")
+        self.lbl_vacio = tk.Label(self, text="", fg=tema.color("texto_secundario"), bg=tema.color("fondo_neutro"))
         self.lbl_vacio.grid(row=4, column=0, columnspan=2, pady=4)
         self.lbl_vacio.grid_remove()
 

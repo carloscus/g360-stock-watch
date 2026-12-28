@@ -18,6 +18,7 @@ import customtkinter as ctk
 
 from src.config import Settings
 from src.database import Database
+from src.ui import tema
 from src.ui.orden_tabla import (
     etiqueta_tipo,
     formatear_fecha,
@@ -103,7 +104,7 @@ class MiniPanel(ctk.CTkToplevel):
 
         # Estado del scheduler
         self.lbl_estado = ctk.CTkLabel(
-            self, text="● Iniciando", text_color="#ff8800",
+            self, text="● Iniciando", text_color=tema.color("naranja_estado"),
             font=("Segoe UI", 13, "bold"),
         )
         self.lbl_estado.grid(row=0, column=0, padx=16, pady=(16, 4), sticky="w")
@@ -122,7 +123,7 @@ class MiniPanel(ctk.CTkToplevel):
 
         # Aviso de XLS vacío (oculto mientras haya datos frescos).
         self.lbl_sin_datos = ctk.CTkLabel(
-            self, text="", text_color="#ffcc00",
+            self, text="", text_color=tema.color("amarillo_aviso"),
             font=("Segoe UI", 11, "bold"), anchor="w",
         )
         self.lbl_sin_datos.grid(row=3, column=0, padx=16, pady=(0, 8), sticky="w")
@@ -185,7 +186,7 @@ class MiniPanel(ctk.CTkToplevel):
 
         # Estado del scheduler (patrón de main_window).
         try:
-            scheduler_estado = self._estado_scheduler()
+            scheduler_estado = self._estado_scheduler(modo=tema.modo_actual())
             self.lbl_estado.configure(text=scheduler_estado[0], text_color=scheduler_estado[1])
         except Exception:  # noqa: BLE001
             logger.debug("No se pudo refrescar el estado del mini panel", exc_info=True)
@@ -222,23 +223,25 @@ class MiniPanel(ctk.CTkToplevel):
         # Últimas 5 alertas.
         self._refrescar_lista_alertas()
 
-    def _estado_scheduler(self) -> tuple[str, str]:
+    def _estado_scheduler(self, modo: str = "dark") -> tuple[str, str]:
         """Devuelve (texto, color) del estado del scheduler.
 
         Usa los mismos textos/colores que main_window.py:
         - Error -> rojo
         - Exito -> verde
         - fallback -> naranja "Iniciando".
+        Los colores se resuelven vía tema.py para que `modo="light"` devuelva
+        el par claro y el default ("dark") conserve el render actual.
         """
         scheduler = getattr(self.tray, "scheduler", None)
         if scheduler is not None:
             ultimo_error = getattr(scheduler, "ultimo_error", None)
             ultimo_exito = getattr(scheduler, "ultimo_exito", None)
             if ultimo_error:
-                return ("● Error", "#ff4444")
+                return ("● Error", tema.color("error", modo))
             if ultimo_exito:
-                return ("● Activo", "#00cc66")
-        return ("● Iniciando", "#ff8800")
+                return ("● Activo", tema.color("exito", modo))
+        return ("● Iniciando", tema.color("naranja_estado", modo))
 
     def _refrescar_lista_alertas(self) -> None:
         """Lee las últimas 5 alertas de la DB y las muestra."""
@@ -285,6 +288,6 @@ class MiniPanel(ctk.CTkToplevel):
             justify="left",
             wraplength=330,
             font=("Segoe UI", 11, "italic"),
-            text_color="#888888",
+            text_color=tema.color("texto_tenue"),
         )
         lbl.grid(row=0, column=0, padx=4, pady=2, sticky="w")

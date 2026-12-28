@@ -23,6 +23,7 @@ from src.ui.orden_tabla import (
     siguiente_orden,
     texto_encabezado,
 )
+from src.ui import tema
 
 _ENCABEZADOS_EXISTENCIAS = {
     "sku": "SKU",
@@ -156,7 +157,7 @@ class ExistenciasView(tk.Toplevel):
         hscroll.grid(row=3, column=0, sticky="ew")
         self.tree.configure(yscrollcommand=scroll.set, xscrollcommand=hscroll.set)
 
-        self.lbl_vacio = tk.Label(self, text="", fg="#aaaaaa", bg="#2b2b2b")
+        self.lbl_vacio = tk.Label(self, text="", fg=tema.color("texto_secundario"), bg=tema.color("fondo_neutro"))
         self.lbl_vacio.grid(row=4, column=0, columnspan=2, pady=4)
 
         self.grid_rowconfigure(2, weight=1)
@@ -218,21 +219,21 @@ class ExistenciasView(tk.Toplevel):
             estilo.theme_use("clam")
         except tk.TclError:
             pass
-        fondo = "#2b2b2b"
+        fondo = tema.color("fondo_neutro")
         estilo.configure(
             "Treeview",
             background=fondo,
             fieldbackground=fondo,
-            foreground="#ffffff",
+            foreground=tema.color("texto_primario"),
             rowheight=22,
         )
         estilo.configure(
             "Treeview.Heading",
-            background="#1f1f1f",
-            foreground="#ffffff",
+            background=tema.color("fondo_encabezado"),
+            foreground=tema.color("texto_primario"),
             font=("Segoe UI", 10, "bold"),
         )
-        estilo.map("Treeview", background=[("selected", "#0078d7")])
+        estilo.map("Treeview", background=[("selected", tema.color("seleccion"))])
 
     def _cargar(self) -> None:
         busqueda = self.ent_buscar.get().strip() or None

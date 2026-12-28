@@ -27,12 +27,13 @@ from src import autostart, rutas
 from src.config import Settings
 from src.database import Database
 from src.scheduler import Scheduler
+from src.ui import tema
 
 logger = logging.getLogger(__name__)
 
 TOOLTIP = "Stock Watch — Monitoreo de almacenes"
-BADGE_COLOR = "#d32f2f"  # rojo
-BADGE_BORDER = "#ffffff"
+BADGE_COLOR = tema.color("badge_fondo", "dark")  # rojo
+BADGE_BORDER = tema.color("texto_primario", "dark")
 
 
 # ── badge puro (testeable sin Tk) ──────────────────────────────────────

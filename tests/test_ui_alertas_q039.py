@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import src.ui.main_window as mw
 import src.ui.menu_bar as mb_mod
+from src.ui import tema
 from src.ui.main_window import (
     COLUMNAS_ALERTAS,
     PADX_FILA_ALERTA,
@@ -184,6 +185,7 @@ def _instanciar_mw(monkeypatch):
         marcar_todas_leidas=lambda: None,
     )
     view._db_llamadas = llamadas
+    monkeypatch.setattr(tema, "modo_actual", lambda: "dark")
     return view, fake_ctk
 
 
@@ -282,9 +284,9 @@ def test_celda_disp_pred_colores_y_separador():
         _alerta(almacen_origen="VES", predespacho_valor=40, stock_actual=100)
     )
     assert disp_txt == "100"
-    assert disp_color == "#00cc66"
+    assert disp_color == tema.color("exito", "dark")
     assert pred_txt == "40"
-    assert pred_color == "#ffaa00"
+    assert pred_color == tema.color("ambar", "dark")
 
 
 def test_celda_disp_pred_guion_cuando_no_aplica():
@@ -295,7 +297,7 @@ def test_celda_disp_pred_guion_cuando_no_aplica():
     assert disp_txt == "100"
     # predespacho no aplica en ingresos -> "—".
     assert pred_txt == "—"
-    assert pred_color == "#888888"
+    assert pred_color == tema.color("texto_tenue", "dark")
 
 
 def test_texto_variacion_alerta_cero_muestra_guion():
@@ -397,7 +399,7 @@ def test_pintar_alertas_q041_fila_no_leida_y_boton(monkeypatch):
     # No leída: fg_color acento, font bold, botón "Leída" habilitado con command.
     view, fake_ctk = _instanciar_mw(monkeypatch)
     view._pintar_alertas([_alerta(leida=0)])
-    filas = [w for w in fake_ctk.widgets if w.kwargs.get("fg_color") == "#243447"]
+    filas = [w for w in fake_ctk.widgets if w.kwargs.get("fg_color") == tema.color("fondo_no_leida", "dark")]
     assert filas, "no se creó fila con fondo de acento (no leída)"
     btns = [w for w in fake_ctk.widgets if w.kwargs.get("text") == "Leída"]
     assert btns, "no se creó el botón Leída"
@@ -408,7 +410,7 @@ def test_pintar_alertas_q041_fila_no_leida_y_boton(monkeypatch):
     # Leída: fg_color neutro, font normal, botón "✓", deshabilitado, sin command.
     view2, fake_ctk2 = _instanciar_mw(monkeypatch)
     view2._pintar_alertas([_alerta(leida=1)])
-    filas = [w for w in fake_ctk2.widgets if w.kwargs.get("fg_color") == "#2b2b2b"]
+    filas = [w for w in fake_ctk2.widgets if w.kwargs.get("fg_color") == tema.color("fondo_neutro", "dark")]
     assert filas, "no se creó fila con fondo neutro (leída)"
     btns = [w for w in fake_ctk2.widgets if w.kwargs.get("text") == "✓"]
     assert btns, "no se creó el botón ✓"

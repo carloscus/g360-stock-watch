@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from src.config import Settings
 from src import rutas, autostart
+from src.ui import tema
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,7 @@ class ConfigDialog(tk.Toplevel):
                 self._tipos[clave] = tipo
 
             if hint:
-                tk.Label(inner, text=hint, fg="#666666", anchor="w").grid(
+                tk.Label(inner, text=hint, fg=tema.color("texto_ayuda"), anchor="w").grid(
                     row=i, column=2, padx=4, pady=5, sticky="w"
                 )
 

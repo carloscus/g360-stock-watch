@@ -440,3 +440,16 @@ def fake_pystray_created_menu_items(monkeypatch, tray, settings, dummy_db, dummy
     """Devuelve los items del menú tras iniciar el tray (re-inicia para tener created)."""
     return tray._icon.menu.items
 
+
+def test_badge_colores_usan_tokens_tema():
+    """BADGE_COLOR/BADGE_BORDER resuelven en los tokens dark de tema.py."""
+    from src.tray import BADGE_COLOR, BADGE_BORDER
+    from src.ui import tema
+
+    assert BADGE_COLOR == tema.color("badge_fondo", "dark")
+    assert BADGE_BORDER == tema.color("texto_primario", "dark")
+    assert isinstance(BADGE_COLOR, str)
+    assert isinstance(BADGE_BORDER, str)
+    assert BADGE_COLOR == "#d32f2f"
+    assert BADGE_BORDER == "#ffffff"
+

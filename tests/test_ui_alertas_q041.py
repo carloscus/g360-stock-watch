@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import src.ui.main_window as mw
 import src.ui.menu_bar as mb_mod
+from src.ui import tema
 
 
 # ── helpers ──────────────────────────────────────────────────────────────
@@ -163,6 +164,7 @@ def _instanciar_mw(monkeypatch):
         marcar_todas_leidas=lambda: None,
     )
     view._db_llamadas = llamadas
+    monkeypatch.setattr(tema, "modo_actual", lambda: "dark")
     return view, fake_ctk
 
 
@@ -210,9 +212,9 @@ def test_disp_pred_ves_colores_y_separador():
     a = _alerta(almacen_origen="VES", predespacho_valor=40, stock_actual=100)
     disp_txt, disp_color, pred_txt, pred_color = mw._celda_disp_pred(a)
     assert disp_txt == "100"
-    assert disp_color == "#00cc66"
+    assert disp_color == tema.color("exito", "dark")
     assert pred_txt == "40"
-    assert pred_color == "#ffaa00"
+    assert pred_color == tema.color("ambar", "dark")
     # Forma canónica con separador " / ".
     valores = mw._valores_fila_alerta(a)
     assert valores[6] == "100 / 40"
@@ -230,7 +232,7 @@ def test_disp_pred_129_predespacho_guion():
     disp_txt, _disp_color, pred_txt, pred_color = mw._celda_disp_pred(a)
     assert disp_txt == "80"
     assert pred_txt == "—"
-    assert pred_color == "#888888"
+    assert pred_color == tema.color("texto_tenue", "dark")
     assert mw._valores_fila_alerta(a)[6] == "80 / —"
 
 
@@ -261,9 +263,9 @@ def test_sin_almacen_propio_disp_pred_guion():
     assert mw._predespacho_alerta(a) is None
     disp_txt, disp_color, pred_txt, pred_color = mw._celda_disp_pred(a)
     assert disp_txt == "—"
-    assert disp_color == "#888888"
+    assert disp_color == tema.color("texto_tenue", "dark")
     assert pred_txt == "—"
-    assert pred_color == "#888888"
+    assert pred_color == tema.color("texto_tenue", "dark")
     assert mw._valores_fila_alerta(a)[6] == "— / —"
 
 
@@ -307,15 +309,15 @@ def test_celda_compuesta_headless_anchos_y_colores(monkeypatch):
     labels_disp = [w for w in fake_ctk.widgets if w.kwargs.get("width") == 50 and w.kwargs.get("anchor") == "e"]
     assert len(labels_disp) >= 1
     assert labels_disp[-1].kwargs.get("text") == "100"
-    assert labels_disp[-1].kwargs.get("text_color") == "#00cc66"
+    assert labels_disp[-1].kwargs.get("text_color") == tema.color("exito", "dark")
     labels_div = [w for w in fake_ctk.widgets if w.kwargs.get("text") == "/" and w.kwargs.get("anchor") == "center"]
     assert labels_div, "no se creó el separador '/'"
     assert labels_div[-1].kwargs.get("width") == 12
-    assert labels_div[-1].kwargs.get("text_color") == "#888888"
+    assert labels_div[-1].kwargs.get("text_color") == tema.color("texto_tenue", "dark")
     labels_pred = [w for w in fake_ctk.widgets if w.kwargs.get("width") == 50 and w.kwargs.get("anchor") == "w"]
     assert len(labels_pred) >= 1
     assert labels_pred[-1].kwargs.get("text") == "40"
-    assert labels_pred[-1].kwargs.get("text_color") == "#ffaa00"
+    assert labels_pred[-1].kwargs.get("text_color") == tema.color("ambar", "dark")
 
 
 # ── 10: fila no leída: acento y botón ───────────────────────────────────
@@ -324,7 +326,7 @@ def test_fila_no_leida_acento_y_boton(monkeypatch):
     # No leída: fondo acento #243447, font bold, botón "Leída" habilitado con command.
     view, fake_ctk = _instanciar_mw(monkeypatch)
     view._pintar_alertas([_alerta(leida=0)])
-    filas = [w for w in fake_ctk.widgets if w.kwargs.get("fg_color") == "#243447"]
+    filas = [w for w in fake_ctk.widgets if w.kwargs.get("fg_color") == tema.color("fondo_no_leida", "dark")]
     assert filas, "no se creó fila con fondo de acento"
     labels_negrita = [w for w in fake_ctk.widgets if w.kwargs.get("font") == ("Segoe UI", 11, "bold")]
     assert labels_negrita, "no hay labels en negrita para fila no leída"
@@ -337,7 +339,7 @@ def test_fila_no_leida_acento_y_boton(monkeypatch):
     # Leída: fondo neutro #2b2b2b, font normal, botón "✓" deshabilitado sin command.
     view2, fake_ctk2 = _instanciar_mw(monkeypatch)
     view2._pintar_alertas([_alerta(leida=1)])
-    filas = [w for w in fake_ctk2.widgets if w.kwargs.get("fg_color") == "#2b2b2b"]
+    filas = [w for w in fake_ctk2.widgets if w.kwargs.get("fg_color") == tema.color("fondo_neutro", "dark")]
     assert filas, "no se creó fila con fondo neutro"
     labels_normal = [w for w in fake_ctk2.widgets if w.kwargs.get("font") == ("Segoe UI", 11)]
     assert labels_normal, "no hay labels normales para fila leída"
