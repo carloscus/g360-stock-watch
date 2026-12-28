@@ -78,13 +78,15 @@ def test_etiqueta_tipo_none_devuelve_vacio():
 
 # ── COLUMNAS_ALERTAS ────────────────────────────────────────────────────
 
-def test_columnas_alertas_existe_y_tiene_8_entradas():
+def test_columnas_alertas_existe_y_tiene_11_entradas():
     assert hasattr(mw, "COLUMNAS_ALERTAS")
-    assert len(mw.COLUMNAS_ALERTAS) == 8
+    assert len(mw.COLUMNAS_ALERTAS) == 11
 
 
 def test_columnas_alertas_anchos_dentro_del_limite():
     total = sum(ancho for _, ancho in mw.COLUMNAS_ALERTAS)
     assert total <= 850
+    total_con_padx = total + 2 * mw.PADX_FILA_ALERTA * len(mw.COLUMNAS_ALERTAS)
+    assert total_con_padx <= mw.ANCHO_UTIL_ALERTAS
     for _texto, ancho in mw.COLUMNAS_ALERTAS:
         assert ancho > 0
