@@ -326,6 +326,10 @@ def _acumular_fila(
         return
 
     almacen = str(fila[columnas.almacen] or "").strip().upper()
+    # Normaliza ALMACEN "129.0"/"129"/129/129.0 -> "129" una sola vez antes de
+    # setdefault y de usar la clave. No trunca "129.5" (solo ".0" exacto de 129).
+    if almacen == "129.0":
+        almacen = "129"
     if not almacen:
         return
     estado.um = str(fila[columnas.um] or "").strip()

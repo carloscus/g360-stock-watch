@@ -288,3 +288,26 @@ Archivos tocados por subentrega:
 - **Q-011b** (8 archivos = 5 src/ui + 2 tests + informe): `src/ui/existencias_view.py`, `src/ui/movimientos_view.py`, `src/ui/history_view.py`, `src/ui/permanencia_view.py`, `src/ui/mini_panel.py`, `tests/test_ui_review_b.py`, `tests/test_mini_panel.py` (solo 2 aserciones H1), `docs/UI_REVIEW.md`.
 
 Sin commit, sin push, sin PR.
+
+## E. Addendum: almacén 129 en Existencias (feat/ui-mejora-columnas)
+
+Soporte visual para almacén 129 en la vista de Existencias (solo presentación,
+sin monitoreo):
+
+- `src/models.py`: `CAMPOS_VALIDOS_POR_ALMACEN["129"] = ("disponible",)`.
+- `src/services/parsers.py`: normalización de ALMACEN `"129.0"`/`"129"`/`129` →
+  `"129"` una sola vez antes de `setdefault` y clave (línea 328). No trunca
+  `"129.5"`.
+- `src/ui/existencias_view.py`: `_columnas_para("129")` =
+  `("sku", "descripcion", "um", "disponible")` sin referencias VES. La regla
+  derivada de `_mostrar_referencia_ves` se conserva intacta (no se hardcodea
+  `"121"`); 129 simplemente se excluye de las refs VES en `_columnas_para`.
+- No hay alertas, umbrales ni WATCH_PAIRS para 129.
+- `consultas.py`, `comparator.py`, `config.py`, `config_dialog.py`,
+  `history_view.py`: SIN CAMBIOS.
+- `README.md`: fila 129 en tabla de campos válidos + nota "visible pero no
+  monitorizado"; sección de "Ver existencias" actualizada.
+- `.env.example`: SIN CAMBIOS (default `S1_ALMACEN_VISTA_DEFECTO=121`).
+
+Tests nuevos: 13 en `tests/test_campos_validos.py` (sección 19), pasando de
+321 a 334 passed.

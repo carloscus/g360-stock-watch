@@ -24,6 +24,8 @@ from src.models import StockItem
 from src.services import consultas, parsers
 from src.services.comparator import detectar, ejecutar_check
 
+import src.ui.existencias_view as ev
+
 
 def _crear_db_tmp(tmp_path) -> Database:
     db = Database(str(tmp_path / "stock_watch_test.db"))
@@ -105,10 +107,12 @@ def test_tabla_campos_validos_por_almacen():
         "121": ("disponible",),
         "VES": ("disponible", "predespacho"),
         "40": ("disponible", "predespacho"),
+        "129": ("disponible",),
     }
-    for almacen in ("121", "VES", "40"):
+    for almacen in ("121", "VES", "40", "129"):
         assert not campo_valido(almacen, "stock")
     assert not campo_valido("121", "predespacho")
+    assert not campo_valido("129", "predespacho")
     # Almacen desconocido: conservador (sin campos de negocio).
     assert not campo_valido("999", "disponible")
     assert not campo_valido("999", "predespacho")
@@ -713,3 +717,147 @@ def test_parseo_warning_ruidoso_en_121_sin_omitir_sku(monkeypatch, caplog):
         r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
     ]
     assert any("121" in m and "016764" in m for m in avisos)
+
+
+# ── 19: almacén 129 en Existencias (solo presentación) ────────────────────
+
+
+def test_129_campos_validos_solo_disponible():
+    """129 tiene disponible como único campo válido."""
+    from src.models import campo_valido, campos_validos
+
+    assert campos_validos("129") == ("disponible",)
+    assert campo_valido("129", "disponible")
+    assert not campo_valido("129", "predespacho")
+    assert not campo_valido("129", "stock")
+
+
+def test_129_no_stock_campo_valido():
+    """stock no es campo válido en 129 (como en cualquier almacén)."""
+    from src.models import campo_valido
+
+    assert not campo_valido("129", "stock")
+
+
+def test_columnas_para_129_exacto_sin_refs_ves():
+    """_columnas_para("129") = (sku, descripcion, um, disponible), sin refs VES."""
+    columnas, encabezados, _ = ev._columnas_para("129")
+    assert columnas == ("sku", "descripcion", "um", "disponible")
+    assert "disponible_ves" not in columnas
+    assert "predespacho_ves" not in columnas
+    assert "predespacho" not in columnas
+    assert "stock" not in columnas
+
+
+def test_columnas_para_129_encabezados():
+    """Encabezados de 129: SKU, Descripción, UM, Disponible."""
+    _, encabezados, _ = ev._columnas_para("129")
+    assert encabezados == {
+        "sku": "SKU",
+        "descripcion": "Descripción",
+        "um": "UM",
+        "disponible": "Disponible",
+    }
+
+
+def test_columnas_para_129_anchos():
+    """Anchos de columnas de 129."""
+    _, _, anchos = ev._columnas_para("129")
+    assert anchos == {
+        "sku": 100,
+        "descripcion": 300,
+        "um": 60,
+        "disponible": 100,
+    }
+
+
+def test_normalizacion_almacen_129_0_a_129(monkeypatch):
+    """ALMACEN '129.0' se normaliza a '129' en el parseo."""
+    datos = [
+        ("016766", "ITEM 129", "129.0", 10, 2, 8),
+    ]
+    resultado = _parsear_con_monkeypatch(
+        monkeypatch, _reporte_parseo(datos, con_disponible=True)
+    )
+    assert "129" in resultado
+    assert "016766" in resultado["129"]
+    assert resultado["129"]["016766"]["disponible"] == 8
+
+
+def test_normalizacion_almacen_129_str_a_129(monkeypatch):
+    """ALMACEN '129' se normaliza a '129' (sin cambios)."""
+    datos = [
+        ("016767", "ITEM 129 str", "129", 20, 3, 17),
+    ]
+    resultado = _parsear_con_monkeypatch(
+        monkeypatch, _reporte_parseo(datos, con_disponible=True)
+    )
+    assert "129" in resultado
+    assert resultado["129"]["016767"]["disponible"] == 17
+
+
+def test_normalizacion_almacen_129_int_a_129(monkeypatch):
+    """ALMACEN 129 (int) se normaliza a '129'."""
+    datos = [
+        ("016768", "ITEM 129 int", 129, 30, 5, 25),
+    ]
+    resultado = _parsear_con_monkeypatch(
+        monkeypatch, _reporte_parseo(datos, con_disponible=True)
+    )
+    assert "129" in resultado
+    assert resultado["129"]["016768"]["disponible"] == 25
+
+
+def test_normalizacion_almacen_129_5_no_trunca(monkeypatch):
+    """ALMACEN '129.5' NO se trunca a '129' (solo '.0' exacto de 129)."""
+    datos = [
+        ("016769", "ITEM 129.5", "129.5", 40, 0, 40),
+    ]
+    resultado = _parsear_con_monkeypatch(
+        monkeypatch, _reporte_parseo(datos, con_disponible=True)
+    )
+    assert "129.5" in resultado
+    assert "129" not in resultado
+
+
+def test_texto_vacio_129_exacto():
+    """Texto vacío exacto para 129 sin filas."""
+    assert ev._texto_vacio("129") == "Sin datos para el almacén 129."
+
+
+def test_129_sin_filas_texto_vacio():
+    """129 sin filas muestra texto vacío exacto (sin predespacho)."""
+    assert ev._texto_vacio("129") == "Sin datos para el almacén 129."
+    assert "predespacho" not in ev._texto_vacio("129")
+
+
+def test_129_mostrar_referencia_ves_regla_derivada_no_hardcodea_121():
+    """_mostrar_referencia_ves no se hardcodea en 121; 129 cumple la regla
+    derivada pero _columnas_para excluye sus refs VES (solo presentación)."""
+    from src.models import campo_valido
+
+    assert campo_valido("VES", "disponible")
+    assert campo_valido("VES", "predespacho")
+    # 129 es origen vigilado en WATCH_PAIRS, pero sin predespacho propio y sin
+    # ambos campos válidos de VES... en realidad 129 no es origen en WATCH_PAIRS.
+    # WATCH_PAIRS solo tiene 121 y 40 como origen => 129 es False.
+    assert ev._mostrar_referencia_ves("129", ev.campos_validos("129")) is False
+    # 121 sí es origen vigilado y tiene disponible sin predespacho propio => True.
+    assert ev._mostrar_referencia_ves("121", ev.campos_validos("121")) is True
+    columnas, _, _ = ev._columnas_para("129")
+    assert "disponible_ves" not in columnas
+    assert "predespacho_ves" not in columnas
+
+
+def test_parseo_129_derivacion_sin_columna_disponible(monkeypatch):
+    """129 sin columna DISPONIBLE: derivar max(0, stock - predespacho) una vez."""
+    datos = [
+        ("016770", "ITEM 129 deriv", "129", 100, 30, None),
+    ]
+    resultado = _parsear_con_monkeypatch(
+        monkeypatch, _reporte_parseo(datos, con_disponible=False)
+    )
+    assert "129" in resultado
+    assert resultado["129"]["016770"]["disponible"] == 70
+    assert resultado["129"]["016770"]["stock"] == 100
+    assert resultado["129"]["016770"]["predespacho"] == 30

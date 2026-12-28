@@ -128,7 +128,7 @@ absoluta del `start.vbs`).
 
 - **Click izquierdo** / `Ver movimientos significativos`: transferencias detectadas
   (filtrables por 24h, 7d o todo).
-- `Ver existencias en almacén 121`: último snapshot filtrado por almacén. Columnas: SKU, Descripción, UM, Disponible, Disponible VES y Predesp. VES (las referencias VES muestran "—" si el SKU no existe en VES; `stock` no es campo válido y no se muestra). Para VES/40: SKU, Descripción, UM, Disponible, Predespacho.
+- `Ver existencias en almacén 121`: último snapshot filtrado por almacén. Columnas: SKU, Descripción, UM, Disponible, Disponible VES y Predesp. VES (las referencias VES muestran "—" si el SKU no existe en VES; `stock` no es campo válido y no se muestra). Para VES/40: SKU, Descripción, UM, Disponible, Predespacho. Para 129: SKU, Descripción, UM, Disponible (visible pero no monitorizado: sin referencias VES, sin predespacho, sin stock).
 - `Mini panel`: ventana rápida (400x300) con estado del scheduler, no leídas,
   últimas 5 alertas y accesos a alertas / movimientos / existencias.
 - `Activar con Windows`: checkable. Escribe (o borra) en `HKCU\...\Run` (sin
@@ -215,6 +215,7 @@ Fuente única de verdad: `src/models.py` → `CAMPOS_VALIDOS_POR_ALMACEN`
 | `121` (INSPECCION) | `disponible` | `predespacho` inválido → sin `PREDESPACHO_ALTO`/`QUEBRE`; referencias VES en la vista |
 | `VES` | `disponible`, `predespacho` | el más importante |
 | `40` (APT) | `disponible`, `predespacho` | |
+| `129` | `disponible` | visible pero no monitorizado: solo presentación en Existencias (sin predespacho, sin referencias VES, sin stock, sin alertas) |
 | Desconocido | — | conservador: sin señales ni campos de negocio |
 
 - `stock` NO es campo válido en ningún almacén (solo se parsea/persiste para

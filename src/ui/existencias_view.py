@@ -4,6 +4,7 @@ Toplevel que muestra el último snapshot del almacén configurado, con búsqueda
 case-insensitive por SKU/descripción. Consume `src.services.consultas.obtener_existencias`.
 
 Para almacén 121, incluye columnas de referencia VES: Disponible VES y Predespacho VES.
+Para almacén 129, muestra SKU, Descripción, UM y Disponible (sin referencias VES, sin predespacho).
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from tkinter import ttk
 from src.database import Database
 from src.services import consultas
 from src.config import Settings
-from src.models import campo_valido, campos_validos
+from src.models import campo_valido, campos_validos, WATCH_PAIRS
 from src.ui.orden_tabla import (
     formatear_celda,
     formatear_fecha,
@@ -61,10 +62,12 @@ def _texto_vacio(almacen) -> str:
 
 
 def _mostrar_referencia_ves(almacen: str, campos: tuple[str, ...]) -> bool:
-    """Referencias VES solo si el almacén es conocido, no tiene predespacho
-    propio y VES sí tiene ambos campos válidos (derivado de la tabla)."""
+    """Referencias VES solo si el almacén es origen de un par vigilado
+    (derivado de WATCH_PAIRS), no tiene predespacho propio y VES sí tiene
+    ambos campos válidos. Nada de hardcodear "121" ni "129"."""
     return (
         bool(campos)
+        and str(almacen) in {p.origen for p in WATCH_PAIRS}
         and "predespacho" not in campos
         and campo_valido("VES", "disponible")
         and campo_valido("VES", "predespacho")
@@ -76,7 +79,8 @@ def _columnas_para(almacen: str) -> tuple[tuple[str, ...], dict[str, str], dict[
 
     Base SKU/Descripción/UM + campos de negocio válidos según
     CAMPOS_VALIDOS_POR_ALMACEN (sin Stock: no es campo válido). Para 121
-    agrega referencias VES (campos válidos de VES).
+    agrega referencias VES (campos válidos de VES). 129 no muestra
+    referencias VES (solo presentación: sku, descripcion, um, disponible).
     """
     campos = campos_validos(str(almacen))
     columnas = ["sku", "descripcion", "um"]
@@ -84,6 +88,8 @@ def _columnas_para(almacen: str) -> tuple[tuple[str, ...], dict[str, str], dict[
         columnas.append("disponible")
     if "predespacho" in campos:
         columnas.append("predespacho")
+    # Referencias VES solo si el almacén es origen vigilado (derivado de
+    # WATCH_PAIRS) y cumple _mostrar_referencia_ves. Nada de hardcodear "129".
     if _mostrar_referencia_ves(str(almacen), campos):
         columnas.extend(["disponible_ves", "predespacho_ves"])
     columnas_t = tuple(columnas)
