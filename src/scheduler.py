@@ -31,7 +31,7 @@ from datetime import datetime
 from src.config import Settings
 from src.database import Database
 from src.models import StockItem
-from src.services.comparator import ejecutar_check
+from src.services.comparator import ejecutar_check, evaluar_permanencia_121
 from src.services.erp_client import ERPClient
 from src.services.notifier import notificar_lote
 
@@ -199,12 +199,22 @@ class Scheduler:
             # 3. Siembra.
             if sembrar:
                 with self.db.transaccion():
+                    alertas_perm: list = []
                     if not baselines or self._reset_solicitado:
                         self.db.guardar_baseline(items, ahora)
+                    # Evaluar permanencia en 121 durante la siembra (ciclos
+                    # abiertos ya pueden exceder el umbral). No llamar
+                    # notificar_lote en siembra.
+                    alertas_perm = evaluar_permanencia_121(
+                        self.db, self.settings, stock_actual, ahora=ahora
+                    )
                     self.db.guardar_snapshot(ahora, items)
                 self._reset_solicitado = False
-                self._notificar_callback([], sembrado=True)
-                logger.info("Siembra completada: baseline + snapshot, 0 alertas.")
+                self._notificar_callback(alertas_perm, sembrado=True)
+                logger.info(
+                    "Siembra completada: baseline + snapshot, %d alertas de permanencia.",
+                    len(alertas_perm),
+                )
                 return
 
             # 5. Baseline + prev existentes: detectar de inmediato.
@@ -213,6 +223,9 @@ class Scheduler:
             alertas: list = []
             with self.db.transaccion():
                 alertas = ejecutar_check(self.db, stock_actual, stock_previo, self.settings)
+                alertas += evaluar_permanencia_121(
+                    self.db, self.settings, stock_actual, ahora=ahora
+                )
                 self.db.guardar_snapshot(ahora, items)
 
             resumen = notificar_lote(alertas, self.settings)

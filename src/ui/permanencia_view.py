@@ -23,6 +23,27 @@ from src.ui.orden_tabla import (
 )
 
 
+def tag_por_dias(dias, base=7, critico=14) -> str:
+    """Etiqueta de color para una fila de permanencia según días transcurridos.
+
+    - None -> ""
+    - dias >= critico -> "permanencia_rojo"
+    - base <= dias < critico -> "permanencia_ambar"
+    - si no -> ""
+    """
+    if dias is None:
+        return ""
+    try:
+        dias = float(dias)
+    except (TypeError, ValueError):
+        return ""
+    if dias >= critico:
+        return "permanencia_rojo"
+    if dias >= base:
+        return "permanencia_ambar"
+    return ""
+
+
 def _texto_vacio(periodo: str) -> str:
     """Literal único de estado vacío de permanencias."""
     return f"Sin permanencias en el periodo ({periodo})."
@@ -31,9 +52,12 @@ def _texto_vacio(periodo: str) -> str:
 class PermanenciaView(tk.Toplevel):
     """Ventana de permanencia en almacén 121 (ciclos de inspección)."""
 
-    def __init__(self, parent, db: Database) -> None:
+    def __init__(self, parent, db: Database, settings=None) -> None:
         super().__init__(parent)
         self.db = db
+        self.settings = settings
+        self.base = getattr(settings, "umbral_permanencia_121_dias", 7)
+        self.critico = getattr(settings, "umbral_permanencia_121_dias_critico", 14)
         self.title("Permanencia en 121")
         self.geometry("900x480")
         self._filas: list[dict] = []
@@ -175,6 +199,13 @@ class PermanenciaView(tk.Toplevel):
             for f in filas:
                 ingreso_fmt = self._fmt_ts(f.get("ingreso", ""))
                 salida_fmt = self._fmt_ts(f.get("salida")) if f.get("salida") else "—"
+                tag = ""
+                if f.get("estado") == "En inspección" and f.get("duracion") is not None:
+                    try:
+                        dias = f["duracion"].total_seconds() / 86400
+                    except AttributeError:
+                        dias = None
+                    tag = tag_por_dias(dias, self.base, self.critico)
                 self.tree.insert(
                     "", "end",
                     values=(
@@ -185,6 +216,7 @@ class PermanenciaView(tk.Toplevel):
                         f.get("texto", ""),
                         f.get("estado", ""),
                     ),
+                    tags=(tag,) if tag else (),
                 )
         else:
             self.lbl_vacio.configure(text=_texto_vacio(self._periodo_efectivo()))
@@ -220,6 +252,8 @@ class PermanenciaView(tk.Toplevel):
             font=("Segoe UI", 10, "bold"),
         )
         estilo.map("Treeview", background=[("selected", "#0078d7")])
+        self.tree.tag_configure("permanencia_ambar", foreground="#ffaa00")
+        self.tree.tag_configure("permanencia_rojo", foreground="#ff4444")
 
     def _cargar(self) -> None:
         self._actualizar_lbl_periodo()

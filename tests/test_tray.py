@@ -347,10 +347,11 @@ def _instalar_permanencia_fake(monkeypatch):
     construidos = []
 
     class _FakePermanenciaView:
-        def __init__(self, parent, db):
+        def __init__(self, parent, db, settings=None):
             construidos.append(True)
             self.parent = parent
             self.db = db
+            self.settings = settings
             self.destroyed = False
             self.deiconified = 0
             self.lifted = 0

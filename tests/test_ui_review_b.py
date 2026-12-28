@@ -68,8 +68,8 @@ class _FakeTree:
     def delete(self, item):
         pass
 
-    def insert(self, parent, index, values=None):
-        self.rows.append(values)
+    def insert(self, parent, index, values=None, tags=None):
+        self.rows.append((values, tags))
 
 
 # ── existencias (B1, B2, H5, H9/B8) ────────────────────────────────────
@@ -219,7 +219,7 @@ def test_existencias_pintar_vacio_y_valores():
         {"sku": "A", "descripcion": "d", "um": "u",
          "disponible": 10, "predespacho": None},
     ])
-    assert view.tree.rows == [("A", "d", "u", 10, "—")]
+    assert view.tree.rows == [(("A", "d", "u", 10, "—"), None)]
     assert view.lbl_vacio.grid_removed == 1
 
 
@@ -350,7 +350,7 @@ def test_history_pintar_vacio_y_fila_con_fecha():
     }
     view._pintar([fila])
     assert view.tree.rows == [
-        ("24/10 14:30", "A", "121", "—", 10, "d", "u", "l", "g", "t", "f")
+        (("24/10 14:30", "A", "121", "—", 10, "d", "u", "l", "g", "t", "f"), None)
     ]
     assert view.lbl_vacio.grid_removed == 1
 
@@ -411,7 +411,7 @@ def test_permanencia_pintar_vacio_y_fila():
     }
     view._pintar([fila])
     assert view.tree.rows == [
-        ("A", "d", "24/10 14:30", "—", "2h", "En inspeccion")
+        (("A", "d", "24/10 14:30", "—", "2h", "En inspeccion"), ())
     ]
     assert view.lbl_vacio.grid_removed == 1
 

@@ -386,7 +386,7 @@ class TrayApp:
 
             from src.ui.permanencia_view import PermanenciaView
 
-            view = PermanenciaView(self.root, self.db)
+            view = PermanenciaView(self.root, self.db, self.settings)
             self._permanencia_view = view
 
             def _cerrar() -> None:

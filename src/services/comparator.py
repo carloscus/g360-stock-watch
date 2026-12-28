@@ -101,6 +101,7 @@ import logging
 from datetime import datetime
 
 from src.database import Database
+from src.services import consultas
 from src.models import (
     Alert,
     UmbralIngreso,
@@ -691,6 +692,78 @@ def _crear_alerta_predespacho(
         etiqueta_log, almacen, sku, predespacho, disponible, valor_log,
     )
     return alerta
+
+
+def evaluar_permanencia_121(
+    db: Database,
+    settings,
+    stock_actual: dict[tuple[str, str], dict],
+    ahora: datetime | None = None,
+) -> list[Alert]:
+    """PERMANENCIA_121_EXCEDIDA: ciclo abierto en 121 que supera N días.
+
+    Lee las permanencias abiertas en 121 (`obtener_permanencias_121`) y emite
+    una alerta por SKU cuyo ciclo abierto exceda el umbral base (ámbar) o el
+    crítico (rojo).
+
+    Niveles:
+      - seg >= critico * 86400  → umbral_usado = float(critico) (rojo)
+      - base <= seg < critico*86400 → umbral_usado = float(base) (ámbar)
+      - si no → se salta (no alerta).
+
+    Dedupe FIJO: ventana de 86400 s (24 h) por (sku, "121", ""), usando
+    `db.existe_alerta_reciente` con el reloj real (no `settings.dedupe_ventana_segundos`).
+    Si el SKU ya fue alertado recientemente, no se re-alerta aunque el nivel
+    haya escalado (7→14): el escalado queda suprimido hasta vencer la ventana
+    de 24 h (documentado).
+
+    `ahora` es inyectable (default datetime.now()). No emite toast.
+    """
+    ahora = ahora or datetime.now()
+    base = getattr(settings, "umbral_permanencia_121_dias", 7)
+    critico = getattr(settings, "umbral_permanencia_121_dias_critico", 14)
+    permanencias = consultas.obtener_permanencias_121(db, ahora=ahora)
+    nuevas: list[Alert] = []
+    for f in permanencias:
+        if f.get("estado") != "En inspección":
+            continue
+        duracion = f.get("duracion")
+        if duracion is None:
+            continue
+        seg = duracion.total_seconds()
+        if seg < 0:
+            continue
+        if seg >= critico * 86400:
+            umbral = float(critico)
+        elif seg >= base * 86400:
+            umbral = float(base)
+        else:
+            continue
+        sku = f.get("sku", "")
+        desc = f.get("descripcion", "")
+        # Dedupe fijo 86400 s (NO settings.dedupe_ventana_segundos).
+        if db.existe_alerta_reciente("PERMANENCIA_121_EXCEDIDA", sku, "121", "", 86400):
+            continue
+        alerta = Alert(
+            timestamp=ahora,
+            alert_type="PERMANENCIA_121_EXCEDIDA",
+            sku=sku,
+            descripcion=desc,
+            almacen_origen="121",
+            almacen_destino="",
+            delta_stock_origen=0,
+            delta_stock_destino=0,
+            predespacho_valor=0,
+            stock_actual=_disponible_registro(stock_actual, sku, "121"),
+            umbral_usado=umbral,
+        )
+        alerta.id = db.insertar_alerta(alerta)
+        nuevas.append(alerta)
+        logger.info(
+            "Permanencia 121 excedida: sku=%s duracion=%.0fs umbral=%.0f dias",  # noqa: E501
+            sku, seg, umbral,
+        )
+    return nuevas
 
 
 def detectar(

@@ -63,6 +63,12 @@ class Settings(BaseSettings):
     umbral_envio_ves_121_abs: int = Field(30, ge=0)
     umbral_envio_ves_121_pct: float = Field(0.15, ge=0.0, le=1.0)
 
+    # ── Umbrales de permanencia en 121 (Q-043) ───────────────────────
+    # Alerta PERMANENCIA_121_EXCEDIDA cuando un ciclo abierto en 121 supera
+    # N días (ámbar en base, crítico → rojo). Sin toast, dedupe fijo 86400 s.
+    umbral_permanencia_121_dias: int = Field(7, ge=1)
+    umbral_permanencia_121_dias_critico: int = Field(14, ge=1)
+
     # ── Umbrales de predespacho alto por almacén ─────────────────────
     umbral_predespacho_ves: int = Field(150, ge=0)
     # SIN EFECTO en 121: "predespacho" no es campo válido en 121 según
@@ -124,6 +130,16 @@ class Settings(BaseSettings):
         if self.umbral_correlacion_min > self.umbral_correlacion_max:
             raise ValueError(
                 "S1_UMBRAL_CORRELACION_MIN debe ser <= S1_UMBRAL_CORRELACION_MAX"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validar_permanencia_121_umbrales(self) -> "Settings":
+        """El umbral crítico de permanencia en 121 no puede ser menor que el base."""  # noqa: E501
+        if self.umbral_permanencia_121_dias_critico < self.umbral_permanencia_121_dias:
+            raise ValueError(
+                "S1_UMBRAL_PERMANENCIA_121_DIAS_CRITICO no puede ser menor que "
+                "S1_UMBRAL_PERMANENCIA_121_DIAS"
             )
         return self
 

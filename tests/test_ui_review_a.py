@@ -47,6 +47,7 @@ def test_mapa_etiquetas_tipo_es_unico_y_completo():
         "INGRESO_APT": "INGRESO APT(40)",
         "INGRESO_VES_EXTERNO": "INGRESO VES (ext.)",
         "ENVIO_VES_121": "ENVÍO VES→121",
+        "PERMANENCIA_121_EXCEDIDA": "PERMANENCIA 121",
         "PRED_DESPACHO_QUEBRE": "QUIEBRE",
         "PREDESPACHO_ALTO": "PREDESPACHO ALTO",
         "SALIDA_NO_EXPLICADA": "SALIDA NO EXPLICADA",
