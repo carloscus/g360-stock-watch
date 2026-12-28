@@ -28,6 +28,10 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
+# Nuitka solo se instala para construir el .exe standalone (build). No forma
+# parte de `dev` ni de las dependencias de runtime; `uv sync --extra dev` no lo
+# instala y `scripts/build_exe.ps1` lo agrega y quita con `uv sync --extra dev --extra build`.
+build = ["nuitka==4.4.4"]
 
 [tool.setuptools.packages.find]
 where = ["."]

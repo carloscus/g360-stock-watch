@@ -22,7 +22,8 @@ g360-stock-watch/
 ├── assets/
 │   └── icon.ico              # Icono de bandeja (generado con scripts/gen_icon.py)
 ├── scripts/
-│   └── gen_icon.py           # Genera assets/icon.ico con Pillow
+│   ├── gen_icon.py           # Genera assets/icon.ico con Pillow
+│   └── build_exe.ps1         # Build EXE standalone con Nuitka (Opción A)
 ├── src/
 │   ├── __init__.py
 │   ├── config.py             # Pydantic Settings (prefijo S1_, umbrales híbridos)
@@ -110,6 +111,11 @@ que lanza `wscript.exe start.vbs` al iniciar sesión (sin admin).
 `start.vbs` ejecuta `.venv\Scripts\python.exe main.py` directamente (sin red ni
 `uv`). Si movés el repo, volvé a activar la opción (el comando almacena la ruta
 absoluta del `start.vbs`).
+
+**Modo EXE congelado (Nuitka)**: al correr el `.exe` standalone, el autostart se
+registra directamente como `"<ruta>\main.exe"` (sin `wscript.exe` ni
+`start.vbs`). Mover el `.exe` invalida el autostart previo: volvé a activar la
+opción para reescribir la ruta absoluta del `.exe`.
 
 ## Uso
 
@@ -326,6 +332,80 @@ muestra los ciclos de inspección del almacén 121:
 - El primer `uv sync` requiere red; el repo debe ser escribible o
   `S1_DB_PATH` debe apuntar a otra ruta.
 - Si pystray falla, la app sigue en modo scheduler-only.
+
+## Build EXE (Nuitka) — Opción A
+
+El .exe standalone (sin consola, con bandeja) se construye con Nuitka. Nuitka
+solo se instala temporalmente mediante el extra `build` de pyproject.toml
+(`build = ["nuitka==4.4.4"]`); `uv sync --extra dev` NO lo instala.
+
+### Requisitos de build
+- Windows + MSVC (Visual Studio 2019/2022 Build Tools con carga de trabajo C++).
+- `uv`.
+- El venv del proyecto en Python 3.14.6 (el mismo que usa `uv sync --extra dev`).
+
+### Comando de build (offline por defecto)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
+```
+
+La primera vez, si falta Nuitka o sus dependencias de build en la caché de uv,
+pobla la caché con red una vez:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1 -AllowNetwork
+```
+
+Luego ejecuta de nuevo sin `-AllowNetwork` para demostrar build offline:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
+```
+
+El script:
+- `uv sync --python .venv\Scripts\python.exe --extra dev` (usa la caché default de `uv`).
+- `uv sync --python .venv\Scripts\python.exe --extra dev --extra build --cache-dir <BuildCacheDir>` (siempre, con caché de build aislada en `$env:TEMP\g360-stock-watch-uv-cache` por defecto, configurable con `-BuildCacheDir`). El *por qué*: la caché default de `uv` bajo `AppData\Local\uv\cache` sufre `PermissionError [WinError 5]` al limpiar temporales de `setuptools` al compilar la sdist de Nuitka (bloqueo antivirus/ACL en esta máquina); con `--cache-dir` aislado en `Temp` la compilación e instalación en Python 3.14.6 funciona con gestión estándar de `uv` (`.dist-info`), y tras poblarla una vez con `-AllowNetwork` las siguientes corridas con `--extra build --offline` instalan Nuitka en ~2 s desde el wheel ya cacheado sin recompilar la sdist.
+- Offline por defecto (`--offline` en todos los `uv sync`, salvo `-AllowNetwork`). Sin `--assume-yes-for-downloads` (usa MSVC instalado, no descarga MinGW ni Dependency Walker).
+- Flags Nuitka exactos: `--standalone`, `--enable-plugin=tk-inter`, `--windows-console-mode=disable`, `--include-package-data=customtkinter`, `--include-data-dir=assets=assets`, `--windows-icon-from-ico=assets/icon.ico`, `--file-reference-choice=runtime`, `--output-dir=dist`, `--remove-output`, `--include-module=plyer.platforms.win.notification`, `--include-package=pystray`, `--include-package=windows_toasts`, `main.py`.
+- `finally`: siempre restaura `.venv` a `dev` con `uv sync --extra dev` (caché default) incluso si Nuitka falla, y verifica con `find_spec('nuitka') is None` que `.venv` quedó sin Nuitka (falla con error explícito si no quedó limpio).
+- Qué verifica el post-build: `main.exe` > 0 bytes, `assets\icon.ico`, PE `Subsystem == 2` (leído de `e_lfanew` en `0x3C` + WORD en `e_lfanew+92`), y presencia física de `customtkinter`, `PIL`, `winrt`, `tcl86t.dll`, `tk86t.dll`, `tcl` y `tk` en `main.dist`.
+
+### Salida
+`dist/main.dist/main.exe` junto a la carpeta completa `main.dist` (incluye
+`assets/icon.ico`). Distribuí la carpeta `main.dist` entera, no solo el `.exe`
+suelto.
+
+### Diferencias en modo EXE (congelado)
+- Datos, DB, logs y `.env` se escriben en `%LOCALAPPDATA%\g360-stock-watch\`
+  (DB y logs en `...\data\`), no junto al binario (que puede estar en carpeta
+  protegida). El logging crea el directorio al arranque; requiere que sea
+  escribible.
+- El icono de bandeja se lee desde `assets/icon.ico` junto al `.exe`.
+- Autostart (`HKCU\...\Run`) registra directamente `"<ruta>\main.exe"` (ver §
+  Inicio con Windows). Mover el `.exe` invalida el autostart previo.
+
+### Licencia de Nuitka
+Nuitka se distribuye bajo AGPLv3 con Runtime Library Exception; el proyecto
+`g360-stock-watch` sigue bajo MIT.
+
+### Verificación honesta del build
+El script verifica automáticamente: exit 0 de Nuitka, EXE > 0 bytes,
+`assets/icon.ico` presente, PE `Subsystem=2` (GUI sin consola) y presencia física
+de `customtkinter`, `PIL`, `winrt`, `tcl86t.dll`, `tk86t.dll`, `tcl`, `tk` en
+`main.dist`. Además comprueba que `.venv` quedó sin Nuitka tras la restauración
+(`find_spec('nuitka') is None`).
+
+Evidencia obtenida en este worktree: build verificado en Python 3.14.6 + Nuitka
+4.4.4 con PE `Subsystem=2`, y smoke de arranque aislado (14 s con `LOCALAPPDATA`
+/`APPDATA` redirigidos a carpeta temporal) donde el proceso siguió vivo, creó
+`data/stock_watch.db` en ese `LOCALAPPDATA` temporal (no junto al `.exe`) y
+completó siembra baseline + descarga HTTP 200 sin tracebacks en `app.log`,
+deteniendo el proceso al final.
+
+**Bandeja visible del EXE: NO_VERIFICADO** — requiere ejecutar
+`dist/main.dist/main.exe` y observar la bandeja del sistema manualmente. No se
+afirma bandeja observada en este README ni en los tests.
 
 ## Verificación
 

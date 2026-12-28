@@ -17,7 +17,7 @@ import os
 import sys
 from pathlib import Path
 
-from src.rutas import RAIZ
+from src.rutas import DIR_DATOS
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ class _LockfileBackend(_InstanciaBackend):
 
     def __init__(self, nombre: str = MUTEX_NOMBRE) -> None:
         self.nombre = nombre
-        self._ruta = RAIZ / "data" / f"{nombre.replace('\\', '_').replace('/', '_')}.lock"
+        self._ruta = DIR_DATOS / f"{nombre.replace('\\', '_').replace('/', '_')}.lock"
         self._fd = None
 
     def adquirir(self) -> bool:

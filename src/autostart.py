@@ -1,7 +1,9 @@
 r"""Autostart de Windows para g360-stock-watch.
 
-Usa el registro HKCU "..."\Run con el valor `G360StockWatch`. El comando apunta
-a `wscript.exe` ejecutando `start.vbs` (arranque silencioso sin consola).
+Modo desarrollo: registra `wscript.exe start.vbs` (arranque silencioso sin
+consola) bajo `HKCU\...\Run`.
+Modo congelado (Nuitka `.exe`): registra directamente `"<ruta>\main.exe"`,
+sin `wscript.exe` ni `start.vbs`.
 
 `esta_activo` retorna True solo si el comando almacenado coincide (normcase)
 con el comando esperado; si el repo se movió, retorna False y `activar`
@@ -17,7 +19,7 @@ import os
 import sys
 from pathlib import Path
 
-from src.rutas import RAIZ, RUTA_START_VBS
+from src.rutas import RUTA_START_VBS, es_congelado
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +93,9 @@ class _RegistroStore(_AutostartStore):
 
 
 def _comando_esperado() -> str:
-    """Comando que se registra: wscript.exe ejecutando start.vbs."""
+    """Comando que se registra: wscript.exe start.vbs en desarrollo, .exe directo en congelado."""
+    if es_congelado():
+        return f'"{Path(sys.executable).resolve()}"'
     system_root = os.environ.get("SystemRoot", r"C:\Windows")
     wscript = Path(system_root) / "System32" / "wscript.exe"
     return f'"{wscript}" "{RUTA_START_VBS}"'
