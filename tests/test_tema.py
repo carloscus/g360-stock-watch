@@ -239,13 +239,6 @@ class _FakeCtk:
         self.ThemeManager = theme_manager
 
 
-def _color_ctk_con(theme):
-    tm = _FakeThemeManager(theme)
-    fake_ctk = _FakeCtk(tm)
-    monkeypatch_placeholder = None  # se inyecta por el llamante
-    return fake_ctk
-
-
 def test_color_ctk_par_light_dark(monkeypatch):
     tema_ctk = {"CTkFrame": {"fg_color": ["gray86", "gray17"]}}
     fake_ctk = _FakeCtk(_FakeThemeManager(tema_ctk))
@@ -388,7 +381,6 @@ def _instanciar_view_y_fake_style(mod, view_clase):
     view = object.__new__(view_clase)
     view.tree = _FakeTree()
     fake_style = _FakeStyle()
-    monkeypatch_placeholder = None
     return view, fake_style
 
 
